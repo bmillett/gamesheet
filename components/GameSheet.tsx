@@ -159,7 +159,6 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   const [sheetFilter, setSheetFilter] = useState<"all" | "active" | "finalized">("active")
   const [gameMode, setGameMode] = useState<boolean>(false)
   const [isGameModeCollapsed, setIsGameModeCollapsed] = useState<boolean>(false)
-  const [selectedLivePoint, setSelectedLivePoint] = useState<number>(0) // 0-based point index for live mode
   const [isStatsPanelOpen, setIsStatsPanelOpen] = useState<boolean>(false)
   const [showOtherPointStats, setShowOtherPointStats] = useState<boolean>(false)
   const [notePopupPlayerId, setNotePopupPlayerId] = useState<string | null>(null)
@@ -169,6 +168,37 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
     const firstActive = initialSheets.find((s) => !s.sheet_data?.isArchived)
     return firstActive?.id ?? initialSheets[0]?.id ?? ""
   })
+
+  const [selectedPointsBySheet, setSelectedPointsBySheet] = useState<Record<string, number>>({})
+
+  const [selectedLivePoint, setSelectedLivePoint] = useState<number>(() => {
+    const firstActive = initialSheets.find((s) => !s.sheet_data?.isArchived)
+    const initialSheet = firstActive ?? initialSheets[0]
+    if (initialSheet?.sheet_data?.points) {
+      const points = initialSheet.sheet_data.points
+      let lastMarkedIdx = -1
+      for (let i = points.length - 1; i >= 0; i--) {
+        if (points[i].scorer !== null) {
+          lastMarkedIdx = i
+          break
+        }
+      }
+      if (lastMarkedIdx !== -1) {
+        return Math.min(lastMarkedIdx + 1, points.length - 1)
+      }
+    }
+    return 0
+  })
+
+  function updateSelectedLivePoint(idx: number, sheetId = selectedSheetId) {
+    setSelectedLivePoint(idx)
+    if (sheetId) {
+      setSelectedPointsBySheet((prev) => ({
+        ...prev,
+        [sheetId]: idx,
+      }))
+    }
+  }
 
   function getSheet(id: string): SheetEntry | undefined {
     return sheets.find((s) => s.id === id)
@@ -244,6 +274,25 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
     setFieldName(sheet.field ?? "")
     setSheetTitle(sheet.sheet_data?.customTitle ?? "")
     setIsEditingArchived(false)
+
+    let targetPointIdx = selectedPointsBySheet[id]
+    if (targetPointIdx === undefined) {
+      targetPointIdx = 0
+      if (sheet.sheet_data?.points) {
+        const points = sheet.sheet_data.points
+        let lastMarkedIdx = -1
+        for (let i = points.length - 1; i >= 0; i--) {
+          if (points[i].scorer !== null) {
+            lastMarkedIdx = i
+            break
+          }
+        }
+        if (lastMarkedIdx !== -1) {
+          targetPointIdx = Math.min(lastMarkedIdx + 1, points.length - 1)
+        }
+      }
+    }
+    setSelectedLivePoint(targetPointIdx)
   }
 
   // ── Create blank sheet ──────────────────────────────────────────────────
@@ -737,7 +786,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
     // point and scroll back up to the line section (same as clicking "Next Point")
     if (gameMode && target === "them" && next === "them" && pointIndex === selectedLivePoint) {
       if (pointIndex < displayData.points.length - 1) {
-        setSelectedLivePoint(pointIndex + 1)
+        updateSelectedLivePoint(pointIndex + 1)
       }
       setIsGameModeCollapsed(false)
       setShowOtherPointStats(false)
@@ -780,7 +829,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   function goToNextPoint() {
     if (!hasNextPoint) return
     triggerHaptic("light")
-    setSelectedLivePoint(selectedLivePoint + 1)
+    updateSelectedLivePoint(selectedLivePoint + 1)
     setIsGameModeCollapsed(false)
     setShowOtherPointStats(false)
     lineSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
@@ -1772,7 +1821,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                           key={idx}
                           type="button"
                           onClick={() => {
-                            setSelectedLivePoint(idx)
+                            updateSelectedLivePoint(idx)
                             setShowOtherPointStats(false)
                           }}
                           className={`px-3 py-2 min-h-[40px] rounded-md text-xs font-bold transition-all shrink-0 border ${
