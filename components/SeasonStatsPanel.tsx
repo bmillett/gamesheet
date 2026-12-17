@@ -252,14 +252,92 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
     () => sheets.filter((s) => s.sheet_data.isArchived),
     [sheets]
   )
-  // Finalized sheets that count toward stats (excludeFromStats === false/undefined)
-  const includedSheets = useMemo(
-    () => finalizedSheets.filter((s) => !s.sheet_data.excludeFromStats),
-    [finalizedSheets]
-  )
 
-  const includedGameStats = useMemo(() => includedSheets.map(deriveGameStats), [includedSheets])
-  const playerStats = useMemo(() => aggregatePlayerStats(includedSheets, players), [includedSheets, players])
+  // Find all unique competition/league/tournament names across finalized sheets
+  const uniqueTournaments = useMemo(() => {
+    const set = new Set<string>()
+    finalizedSheets.forEach((s) => {
+      if (s.tournament_name?.trim()) {
+        set.add(s.tournament_name.trim())
+      }
+    })
+    return Array.from(set).sort()
+  }, [finalizedSheets])
+
+  const [selectedTournament, setSelectedTournament] = useState<string>("all")
+  const [excludedSheetIds, setExcludedSheetIds] = useState<Record<string, boolean>>({})
+  const [showGameFilter, setShowGameFilter] = useState<boolean>(false)
+
+  // Filter finalized sheets that count toward stats (excludeFromStats === false/undefined, match event, not excluded)
+  const includedSheets = useMemo(() => {
+    return finalizedSheets.filter((s) => {
+      if (s.sheet_data.excludeFromStats) return false
+
+      // Competition/League/Tournament filter
+      if (selectedTournament !== "all") {
+        const matches = s.tournament_name?.trim().toLowerCase() === selectedTournament.trim().toLowerCase()
+        if (!matches) return false
+      }
+
+      // Checkboxes filter
+      if (excludedSheetIds[s.id]) return false
+
+      return true
+    })
+  }, [finalizedSheets, selectedTournament, excludedSheetIds])
+
+  // Get finalized sheets matching the selected competition (for checkbox selection panel)
+  const visibleCheckboxSheets = useMemo(() => {
+    return finalizedSheets.filter((s) => {
+      if (s.sheet_data.excludeFromStats) return false
+      if (selectedTournament !== "all") {
+        const matches = s.tournament_name?.trim().toLowerCase() === selectedTournament.trim().toLowerCase()
+        if (!matches) return false
+      }
+      return true
+    })
+  }, [finalizedSheets, selectedTournament])
+
+  const selectedVisibleCount = useMemo(() => {
+    return visibleCheckboxSheets.filter((s) => !excludedSheetIds[s.id]).length
+  }, [visibleCheckboxSheets, excludedSheetIds])
+
+  const toggleSheetExclusion = (sheetId: string) => {
+    setExcludedSheetIds((prev) => ({
+      ...prev,
+      [sheetId]: !prev[sheetId],
+    }))
+  }
+
+  const handleSelectAllVisible = () => {
+    setExcludedSheetIds((prev) => {
+      const next = { ...prev }
+      visibleCheckboxSheets.forEach((s) => {
+        next[s.id] = false // false means not excluded (i.e. checked)
+      })
+      return next
+    })
+  }
+
+  const handleDeselectAllVisible = () => {
+    setExcludedSheetIds((prev) => {
+      const next = { ...prev }
+      visibleCheckboxSheets.forEach((s) => {
+        next[s.id] = true // true means excluded (i.e. unchecked)
+      })
+      return next
+    })
+  }
+
+  const includedGameStats = useMemo(() => {
+    if (includedSheets.length === 0) return []
+    return includedSheets.map(deriveGameStats)
+  }, [includedSheets])
+
+  const playerStats = useMemo(() => {
+    return aggregatePlayerStats(includedSheets, players)
+  }, [includedSheets, players])
+
   const [expandedNotePlayer, setExpandedNotePlayer] = useState<string | null>(null)
   const [statMode, setStatMode] = useState<StatDisplayMode>("totals")
   const [sortField, setSortField] = useState<PlayerSortField>("pointsPlayed")
@@ -380,73 +458,176 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
         )}
       </div>
 
-      {/* Top-3 leader boards */}
-      {playerStats.length > 0 && (
-        <div className="grid grid-cols-3 gap-3">
-          {/* Points leaders (G+A) */}
-          <div className="rounded-xl border border-border overflow-hidden">
-            <div className="px-3 py-2 bg-muted/60 border-b border-border">
-              <span className="font-semibold text-xs text-foreground uppercase tracking-wide">🏆 Points (G+A)</span>
-            </div>
-            <div className="divide-y divide-border/50">
-              {top3Points.length === 0 ? (
-                <p className="px-3 py-3 text-xs text-muted-foreground">No data yet</p>
-              ) : top3Points.map((ps, i) => (
-                <div key={ps.playerId} className="flex items-center justify-between px-3 py-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-bold text-muted-foreground w-4 shrink-0">{i + 1}</span>
-                    <span className="text-xs font-medium text-foreground truncate">{ps.displayName}</span>
-                  </div>
-                  <span className="text-sm font-extrabold tabular-nums text-foreground ml-2 shrink-0">{ps.totalPoints}</span>
-                </div>
+      {/* Filters Section */}
+      <div className="bg-card rounded-xl border border-border p-4 space-y-4">
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div className="flex-1 max-w-md space-y-1">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">🏆 Competition / League</label>
+            <select
+              value={selectedTournament}
+              onChange={(e) => {
+                setSelectedTournament(e.target.value)
+                setShowGameFilter(true)
+              }}
+              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
+            >
+              <option value="all">🌐 All Competitions & Leagues</option>
+              {uniqueTournaments.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
               ))}
-            </div>
+            </select>
           </div>
 
-          {/* D-Block leaders */}
-          <div className="rounded-xl border border-border overflow-hidden">
-            <div className="px-3 py-2 bg-muted/60 border-b border-border">
-              <span className="font-semibold text-xs text-foreground uppercase tracking-wide">🛡 D-Blocks</span>
-            </div>
-            <div className="divide-y divide-border/50">
-              {top3DBlocks.length === 0 ? (
-                <p className="px-3 py-3 text-xs text-muted-foreground">No data yet</p>
-              ) : top3DBlocks.map((ps, i) => (
-                <div key={ps.playerId} className="flex items-center justify-between px-3 py-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-bold text-muted-foreground w-4 shrink-0">{i + 1}</span>
-                    <span className="text-xs font-medium text-foreground truncate">{ps.displayName}</span>
-                  </div>
-                  <span className="text-sm font-extrabold tabular-nums text-foreground ml-2 shrink-0">{ps.dBlocks}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Turns leaders (throwaways + drops) */}
-          <div className="rounded-xl border border-border overflow-hidden">
-            <div className="px-3 py-2 bg-muted/60 border-b border-border">
-              <span className="font-semibold text-xs text-foreground uppercase tracking-wide">💸 Turns</span>
-            </div>
-            <div className="divide-y divide-border/50">
-              {top3Turns.length === 0 ? (
-                <p className="px-3 py-3 text-xs text-muted-foreground">No data yet</p>
-              ) : top3Turns.map((ps, i) => (
-                <div key={ps.playerId} className="flex items-center justify-between px-3 py-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-bold text-muted-foreground w-4 shrink-0">{i + 1}</span>
-                    <span className="text-xs font-medium text-foreground truncate">{ps.displayName}</span>
-                  </div>
-                  <span className="text-sm font-extrabold tabular-nums text-foreground ml-2 shrink-0">{ps.throwaways + ps.drops}</span>
-                </div>
-              ))}
-            </div>
+          <div className="flex items-end shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowGameFilter((v) => !v)}
+              className="w-full sm:w-auto px-4 py-2 text-sm font-semibold rounded-lg border border-border bg-card hover:bg-accent text-foreground transition-all flex items-center justify-center gap-2 shadow-xs"
+            >
+              <span>📋 Filter Games ({selectedVisibleCount}/{visibleCheckboxSheets.length})</span>
+              <span className="text-[10px]">{showGameFilter ? "▲" : "▼"}</span>
+            </button>
           </div>
         </div>
-      )}
 
-      {/* Player leaderboard */}
-      {playerStats.length > 0 && (
+        {/* Expandable game selection checklist */}
+        {showGameFilter && (
+          <div className="pt-3 border-t border-border/50 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                Select specific games to include:
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectAllVisible}
+                  className="text-xs font-semibold text-primary hover:underline"
+                >
+                  Select All
+                </button>
+                <span className="text-muted-foreground/30 text-xs">|</span>
+                <button
+                  type="button"
+                  onClick={handleDeselectAllVisible}
+                  className="text-xs font-semibold text-primary hover:underline"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-[180px] overflow-y-auto pr-1">
+              {visibleCheckboxSheets.map((s) => {
+                const label = s.opponent_name ? `vs ${s.opponent_name}` : "Blank Game"
+                const dateStr = s.game_date
+                  ? new Date(s.game_date).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+                  : s.created_at
+                  ? new Date(s.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+                  : ""
+                const eventLabel = s.tournament_name ? `[${s.tournament_name}]` : ""
+                return (
+                  <label
+                    key={s.id}
+                    className="flex items-center gap-2.5 p-2 rounded-lg border border-border/60 hover:bg-accent/40 cursor-pointer select-none transition-all text-xs text-foreground"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={!excludedSheetIds[s.id]}
+                      onChange={() => toggleSheetExclusion(s.id)}
+                      className="rounded border-border text-primary focus:ring-primary/40 focus:ring-2 w-4 h-4 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold truncate">{label}</p>
+                      <p className="text-[10px] text-muted-foreground truncate font-medium">
+                        {dateStr} {eventLabel}
+                      </p>
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {includedSheets.length === 0 ? (
+        <div className="py-12 text-center rounded-xl border border-dashed border-border bg-card">
+          <p className="text-base font-semibold text-foreground">All games deselected</p>
+          <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
+            You have filtered out all games. Please select at least one game or choose another competition to see statistics.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Top-3 leader boards */}
+          {playerStats.length > 0 && (
+            <div className="grid grid-cols-3 gap-3">
+              {/* Points leaders (G+A) */}
+              <div className="rounded-xl border border-border overflow-hidden">
+                <div className="px-3 py-2 bg-muted/60 border-b border-border">
+                  <span className="font-semibold text-xs text-foreground uppercase tracking-wide">🏆 Points (G+A)</span>
+                </div>
+                <div className="divide-y divide-border/50">
+                  {top3Points.length === 0 ? (
+                    <p className="px-3 py-3 text-xs text-muted-foreground">No data yet</p>
+                  ) : top3Points.map((ps, i) => (
+                    <div key={ps.playerId} className="flex items-center justify-between px-3 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-bold text-muted-foreground w-4 shrink-0">{i + 1}</span>
+                        <span className="text-xs font-medium text-foreground truncate">{ps.displayName}</span>
+                      </div>
+                      <span className="text-sm font-extrabold tabular-nums text-foreground ml-2 shrink-0">{ps.totalPoints}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* D-Block leaders */}
+              <div className="rounded-xl border border-border overflow-hidden">
+                <div className="px-3 py-2 bg-muted/60 border-b border-border">
+                  <span className="font-semibold text-xs text-foreground uppercase tracking-wide">🛡 D-Blocks</span>
+                </div>
+                <div className="divide-y divide-border/50">
+                  {top3DBlocks.length === 0 ? (
+                    <p className="px-3 py-3 text-xs text-muted-foreground">No data yet</p>
+                  ) : top3DBlocks.map((ps, i) => (
+                    <div key={ps.playerId} className="flex items-center justify-between px-3 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-bold text-muted-foreground w-4 shrink-0">{i + 1}</span>
+                        <span className="text-xs font-medium text-foreground truncate">{ps.displayName}</span>
+                      </div>
+                      <span className="text-sm font-extrabold tabular-nums text-foreground ml-2 shrink-0">{ps.dBlocks}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Turns leaders (throwaways + drops) */}
+              <div className="rounded-xl border border-border overflow-hidden">
+                <div className="px-3 py-2 bg-muted/60 border-b border-border">
+                  <span className="font-semibold text-xs text-foreground uppercase tracking-wide">💸 Turns</span>
+                </div>
+                <div className="divide-y divide-border/50">
+                  {top3Turns.length === 0 ? (
+                    <p className="px-3 py-3 text-xs text-muted-foreground">No data yet</p>
+                  ) : top3Turns.map((ps, i) => (
+                    <div key={ps.playerId} className="flex items-center justify-between px-3 py-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-bold text-muted-foreground w-4 shrink-0">{i + 1}</span>
+                        <span className="text-xs font-medium text-foreground truncate">{ps.displayName}</span>
+                      </div>
+                      <span className="text-sm font-extrabold tabular-nums text-foreground ml-2 shrink-0">{ps.throwaways + ps.drops}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Player leaderboard */}
+          {playerStats.length > 0 && (
         <div className="rounded-xl border border-border overflow-hidden">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between px-4 py-2.5 bg-muted/60 border-b border-border gap-2">
             <div className="flex items-center gap-2">
@@ -600,6 +781,8 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
             </table>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )
