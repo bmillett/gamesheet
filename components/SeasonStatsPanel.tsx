@@ -246,6 +246,202 @@ function getPlayerSortValue(ps: PlayerSeasonStats, field: PlayerSortField, mode:
   return raw
 }
 
+interface TrendStats {
+  gameLabel: string
+  posActions: number
+  turnovers: number
+  plusMinus: number
+  pointsPlayed: number
+}
+
+function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
+  // Sort sheets chronologically by date
+  const sortedSheets = [...sheets].sort((a, b) => {
+    const ta = a.game_date ? new Date(a.game_date).getTime() : new Date(a.created_at).getTime()
+    const tb = b.game_date ? new Date(b.game_date).getTime() : new Date(b.created_at).getTime()
+    return ta - tb
+  })
+
+  // Extract this player's stats for each game
+  const gameStats: TrendStats[] = sortedSheets.map((sheet) => {
+    const data = sheet.sheet_data
+    const gameLabel = data.customTitle?.trim()
+      || (sheet.opponent_name?.trim() ? `vs ${sheet.opponent_name.trim()}` : "Game")
+    
+    let goals = 0
+    let assists = 0
+    let dBlocks = 0
+    let throwaways = 0
+    let drops = 0
+    let pointsPlayed = 0
+
+    // Count points played in this game
+    data.points.forEach((pt) => {
+      if (pt.playerIds.includes(playerId)) {
+        pointsPlayed++
+        if (pt.goalScorerId === playerId) goals++
+        if (pt.assistPlayerId === playerId) assists++
+        if (pt.playerStats && pt.playerStats[playerId]) {
+          const s = pt.playerStats[playerId]
+          dBlocks += s.dBlocks || 0
+          throwaways += s.throwaways || 0
+          drops += s.drops || 0
+        }
+      }
+    })
+
+    const posActions = goals + assists + dBlocks
+    const turnovers = throwaways + drops
+    const plusMinus = posActions - turnovers
+
+    return {
+      gameLabel,
+      posActions,
+      turnovers,
+      plusMinus,
+      pointsPlayed,
+    }
+  }).filter((gs) => gs.pointsPlayed > 0)
+
+  // Calculate Trend
+  let trend: "up" | "down" | "stable" = "stable"
+  let trendValue = 0
+
+  if (gameStats.length >= 2) {
+    const mid = Math.floor(gameStats.length / 2)
+    const firstHalf = gameStats.slice(0, mid)
+    const secondHalf = gameStats.slice(mid)
+
+    const sum1 = firstHalf.reduce((sum, s) => sum + s.plusMinus, 0)
+    const pts1 = firstHalf.reduce((sum, s) => sum + s.pointsPlayed, 0)
+    const avg1 = pts1 > 0 ? sum1 / pts1 : 0
+
+    const sum2 = secondHalf.reduce((sum, s) => sum + s.plusMinus, 0)
+    const pts2 = secondHalf.reduce((sum, s) => sum + s.pointsPlayed, 0)
+    const avg2 = pts2 > 0 ? sum2 / pts2 : 0
+
+    trendValue = avg2 - avg1
+    if (trendValue > 0.05) {
+      trend = "up"
+    } else if (trendValue < -0.05) {
+      trend = "down"
+    }
+  }
+
+  return {
+    trend,
+    trendValue,
+    gameStats,
+  }
+}
+
+function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
+  if (gameStats.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground italic py-4">No points played in selected games to plot trend.</p>
+    )
+  }
+
+  const width = 500
+  const height = 150
+  const paddingX = 40
+  const paddingY = 25
+
+  // Find max value to scale Y axis (with a baseline of at least 2)
+  const maxVal = Math.max(
+    ...gameStats.map((s) => s.posActions),
+    ...gameStats.map((s) => s.turnovers),
+    2
+  )
+
+  // Map each stats point to coordinate space
+  const points = gameStats.map((s, i) => {
+    const x = gameStats.length > 1
+      ? paddingX + (i / (gameStats.length - 1)) * (width - paddingX * 2)
+      : width / 2
+
+    const yPos = height - paddingY - (s.posActions / maxVal) * (height - paddingY * 2)
+    const yNeg = height - paddingY - (s.turnovers / maxVal) * (height - paddingY * 2)
+
+    return {
+      x,
+      yPos,
+      yNeg,
+      label: s.gameLabel,
+      posVal: s.posActions,
+      negVal: s.turnovers,
+    }
+  })
+
+  // Build SVG path strings
+  let posPath = ""
+  let negPath = ""
+
+  if (points.length > 1) {
+    posPath = `M ${points[0].x} ${points[0].yPos} ` + points.slice(1).map(p => `L ${p.x} ${p.yPos}`).join(" ")
+    negPath = `M ${points[0].x} ${points[0].yNeg} ` + points.slice(1).map(p => `L ${p.x} ${p.yNeg}`).join(" ")
+  }
+
+  return (
+    <div className="bg-card dark:bg-muted/10 rounded-xl p-3 border border-border/50 max-w-2xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+        <p className="text-xs font-bold text-foreground flex items-center gap-1">
+          <span>📈 Performance Trajectory</span>
+          <span className="text-[10px] text-muted-foreground font-normal">({gameStats.length} games played)</span>
+        </p>
+        <div className="flex items-center gap-3 text-[10px]">
+          <span className="flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> Good Stats (G+A+D)
+          </span>
+          <span className="flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400">
+            <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> Turnovers (T+D)
+          </span>
+        </div>
+      </div>
+
+      <div className="relative overflow-x-auto">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[450px] h-[150px] select-none">
+          {/* Grid lines */}
+          {[0, 0.5, 1].map((ratio, idx) => {
+            const y = paddingY + ratio * (height - paddingY * 2)
+            const val = Math.round((1 - ratio) * maxVal)
+            return (
+              <g key={idx}>
+                <line x1={paddingX} y1={y} x2={width - paddingX} y2={y} className="stroke-border/40" strokeDasharray="3,3" strokeWidth={1} />
+                <text x={paddingX - 8} y={y + 4} className="fill-muted-foreground font-semibold tabular-nums text-[9px]" textAnchor="end">{val}</text>
+              </g>
+            )
+          })}
+
+          {/* SVG Paths */}
+          {points.length > 1 && (
+            <>
+              <path d={posPath} className="stroke-emerald-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+              <path d={negPath} className="stroke-rose-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" strokeDasharray="2,2" />
+            </>
+          )}
+
+          {/* Points & Labels */}
+          {points.map((p, idx) => (
+            <g key={idx}>
+              <line x1={p.x} y1={paddingY} x2={p.x} y2={height - paddingY} className="stroke-border/20" strokeWidth={1} />
+              <circle cx={p.x} cy={p.yPos} r={4} className="fill-emerald-500 stroke-background" strokeWidth={1.5} />
+              <text x={p.x} y={p.yPos - 8} className="fill-emerald-600 dark:fill-emerald-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{p.posVal}</text>
+
+              <circle cx={p.x} cy={p.yNeg} r={4} className="fill-rose-500 stroke-background" strokeWidth={1.5} />
+              <text x={p.x} y={p.yNeg + 13} className="fill-rose-600 dark:fill-rose-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{p.negVal}</text>
+
+              <text x={p.x} y={height - 8} className="fill-muted-foreground text-[8px] font-semibold" textAnchor="middle">
+                {p.label.length > 12 ? p.label.slice(0, 10) + ".." : p.label}
+              </text>
+            </g>
+          ))}
+        </svg>
+      </div>
+    </div>
+  )
+}
+
 export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanelProps) {
   // All finalized sheets (isArchived). Non-finalized are excluded entirely from stats.
   const finalizedSheets = useMemo(
@@ -265,10 +461,12 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
   }, [finalizedSheets])
 
   const [selectedTournament, setSelectedTournament] = useState<string>("all")
+  const [startDate, setStartDate] = useState<string>("")
+  const [endDate, setEndDate] = useState<string>("")
   const [excludedSheetIds, setExcludedSheetIds] = useState<Record<string, boolean>>({})
   const [showGameFilter, setShowGameFilter] = useState<boolean>(false)
 
-  // Filter finalized sheets that count toward stats (excludeFromStats === false/undefined, match event, not excluded)
+  // Filter finalized sheets that count toward stats (excludeFromStats === false/undefined, match event, not excluded, in date range)
   const includedSheets = useMemo(() => {
     return finalizedSheets.filter((s) => {
       if (s.sheet_data.excludeFromStats) return false
@@ -282,11 +480,16 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
       // Checkboxes filter
       if (excludedSheetIds[s.id]) return false
 
+      // Date range filter
+      const gameTime = s.game_date ? new Date(s.game_date).getTime() : new Date(s.created_at).getTime()
+      if (startDate && gameTime < new Date(startDate).getTime()) return false
+      if (endDate && gameTime > new Date(endDate).getTime()) return false
+
       return true
     })
-  }, [finalizedSheets, selectedTournament, excludedSheetIds])
+  }, [finalizedSheets, selectedTournament, excludedSheetIds, startDate, endDate])
 
-  // Get finalized sheets matching the selected competition (for checkbox selection panel)
+  // Get finalized sheets matching the selected competition and date range (for checkbox selection panel)
   const visibleCheckboxSheets = useMemo(() => {
     return finalizedSheets.filter((s) => {
       if (s.sheet_data.excludeFromStats) return false
@@ -294,9 +497,12 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
         const matches = s.tournament_name?.trim().toLowerCase() === selectedTournament.trim().toLowerCase()
         if (!matches) return false
       }
+      const gameTime = s.game_date ? new Date(s.game_date).getTime() : new Date(s.created_at).getTime()
+      if (startDate && gameTime < new Date(startDate).getTime()) return false
+      if (endDate && gameTime > new Date(endDate).getTime()) return false
       return true
     })
-  }, [finalizedSheets, selectedTournament])
+  }, [finalizedSheets, selectedTournament, startDate, endDate])
 
   const selectedVisibleCount = useMemo(() => {
     return visibleCheckboxSheets.filter((s) => !excludedSheetIds[s.id]).length
@@ -338,7 +544,7 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
     return aggregatePlayerStats(includedSheets, players)
   }, [includedSheets, players])
 
-  const [expandedNotePlayer, setExpandedNotePlayer] = useState<string | null>(null)
+  const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null)
   const [statMode, setStatMode] = useState<StatDisplayMode>("totals")
   const [sortField, setSortField] = useState<PlayerSortField>("pointsPlayed")
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc")
@@ -459,17 +665,17 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
       </div>
 
       {/* Filters Section */}
-      <div className="bg-card rounded-xl border border-border p-4 space-y-4">
-        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-          <div className="flex-1 max-w-md space-y-1">
-            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">🏆 Competition / League</label>
+      <div className="bg-card rounded-xl border border-border p-4 space-y-4 shadow-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">🏆 Competition / League</label>
             <select
               value={selectedTournament}
               onChange={(e) => {
                 setSelectedTournament(e.target.value)
                 setShowGameFilter(true)
               }}
-              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
+              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
             >
               <option value="all">🌐 All Competitions & Leagues</option>
               {uniqueTournaments.map((t) => (
@@ -480,20 +686,59 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
             </select>
           </div>
 
-          <div className="flex items-end shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowGameFilter((v) => !v)}
-              className="w-full sm:w-auto px-4 py-2 text-sm font-semibold rounded-lg border border-border bg-card hover:bg-accent text-foreground transition-all flex items-center justify-center gap-2 shadow-xs"
-            >
-              <span>📋 Filter Games ({selectedVisibleCount}/{visibleCheckboxSheets.length})</span>
-              <span className="text-[10px]">{showGameFilter ? "▲" : "▼"}</span>
-            </button>
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">📅 Start Date</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value)
+                setShowGameFilter(true)
+              }}
+              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">📅 End Date</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => {
+                setEndDate(e.target.value)
+                setShowGameFilter(true)
+              }}
+              className="w-full rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
+            />
           </div>
         </div>
 
+        <div className="flex items-center justify-between border-t border-border/40 pt-3">
+          <button
+            type="button"
+            onClick={() => {
+              setStartDate("")
+              setEndDate("")
+              setSelectedTournament("all")
+              setExcludedSheetIds({})
+            }}
+            className="text-xs font-bold text-muted-foreground hover:text-foreground hover:underline transition-all"
+          >
+            Reset All Filters
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowGameFilter((v) => !v)}
+            className="px-4 py-2 text-xs font-semibold rounded-lg border border-border bg-card hover:bg-accent text-foreground transition-all flex items-center gap-2 shadow-xs"
+          >
+            <span>📋 Game Selection ({selectedVisibleCount}/{visibleCheckboxSheets.length})</span>
+            <span className="text-[10px]">{showGameFilter ? "▲" : "▼"}</span>
+          </button>
+        </div>
+
         {/* Expandable game selection checklist */}
-        {showGameFilter && (
+        {showGameFilter && visibleCheckboxSheets.length > 0 && (
           <div className="pt-3 border-t border-border/50 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
@@ -693,7 +938,7 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
               </thead>
               <tbody>
                 {sortedPlayerStats.map((ps, i) => {
-                  const isExpanded = expandedNotePlayer === ps.playerId
+                  const isExpanded = expandedPlayerId === ps.playerId
                   const rowBg = i % 2 === 0 ? "" : "bg-muted/10"
                   const gp = ps.gamesPlayed || 1
                   const pp = ps.pointsPlayed || 1
@@ -716,27 +961,57 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                   const turnsVal = fmt(ps.throwaways)
                   const dropsVal = fmt(ps.drops)
 
+                  const { trend, trendValue, gameStats } = getPlayerTrend(ps.playerId, includedSheets)
+
                   return (
                     <React.Fragment key={ps.playerId}>
-                      <tr className={`border-b border-border/50 ${ps.notes.length > 0 && isExpanded ? "" : "last:border-0"} ${rowBg}`}>
+                      <tr className={`border-b border-border/50 ${isExpanded ? "" : "last:border-0"} ${rowBg}`}>
                         <td className="px-3 py-2 font-medium text-foreground">
-                          <span className="tabular-nums text-muted-foreground mr-1.5">
-                            {ps.jerseyNumber != null ? `#${ps.jerseyNumber}` : ""}
-                          </span>
-                          {ps.displayName}
-                          {ps.gender && (
-                            <span className="ml-1.5 text-xs text-muted-foreground">({ps.gender})</span>
-                          )}
-                          {ps.notes.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => setExpandedNotePlayer(isExpanded ? null : ps.playerId)}
-                              className="ml-2 text-xs text-violet-600 dark:text-violet-400 hover:underline font-medium"
-                              title={isExpanded ? "Hide coaching notes" : "Show coaching notes"}
+                              onClick={() => setExpandedPlayerId(isExpanded ? null : ps.playerId)}
+                              className="hover:underline font-bold text-left focus:outline-none flex items-center gap-1 text-foreground cursor-pointer"
                             >
-                              📝 {ps.notes.length} note{ps.notes.length !== 1 ? "s" : ""}
+                              <span className="text-muted-foreground/60 text-[9px] w-3 shrink-0">
+                                {isExpanded ? "▼" : "▶"}
+                              </span>
+                              <span className="tabular-nums text-muted-foreground font-medium shrink-0 mr-1">
+                                {ps.jerseyNumber != null ? `#${ps.jerseyNumber}` : ""}
+                              </span>
+                              <span className="truncate">{ps.displayName}</span>
                             </button>
-                          )}
+                            {ps.gender && (
+                              <span className="text-[10px] text-muted-foreground">({ps.gender})</span>
+                            )}
+                            {trend === "up" ? (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 inline-flex items-center gap-0.5 shrink-0"
+                                title={`Trending UP (+${trendValue.toFixed(2)} +/- per point between halves of their games)`}
+                              >
+                                ↗
+                              </span>
+                            ) : trend === "down" ? (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-100 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300 inline-flex items-center gap-0.5 shrink-0"
+                                title={`Trending DOWN (${trendValue.toFixed(2)} +/- per point between halves of their games)`}
+                              >
+                                ↘
+                              </span>
+                            ) : (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-muted text-muted-foreground inline-flex items-center gap-0.5 shrink-0"
+                                title="Stable Form"
+                              >
+                                →
+                              </span>
+                            )}
+                            {ps.notes.length > 0 && (
+                              <span className="text-[10px] text-violet-600 dark:text-violet-400 font-semibold shrink-0" title={`${ps.notes.length} coaching notes`}>
+                                📝 {ps.notes.length}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2 text-center tabular-nums text-muted-foreground font-medium">{ps.gamesPlayed}</td>
                         <td className="px-3 py-2 text-center font-bold tabular-nums text-foreground">{ptsVal}</td>
@@ -758,18 +1033,31 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                         <td className="px-3 py-2 text-center tabular-nums text-foreground">{turnsVal}</td>
                         <td className="px-3 py-2 text-center tabular-nums text-foreground">{dropsVal}</td>
                       </tr>
-                      {ps.notes.length > 0 && isExpanded && (
+                      {isExpanded && (
                         <tr className={`border-b border-border/50 last:border-0 ${rowBg}`}>
-                          <td colSpan={10} className="px-4 py-2.5">
-                            <div className="space-y-1.5">
-                              {ps.notes.map(({ gameLabel, note }, ni) => (
-                                <div key={ni} className="flex gap-2 text-xs">
-                                  <span className="shrink-0 font-semibold text-violet-600 dark:text-violet-400 min-w-[6rem]">
-                                    {gameLabel}
-                                  </span>
-                                  <span className="text-foreground whitespace-pre-wrap">{note}</span>
+                          <td colSpan={10} className="px-4 py-3 bg-muted/20 dark:bg-muted/5">
+                            <div className="flex flex-col md:flex-row gap-4 items-stretch justify-between">
+                              {/* Left column: Trend Line chart */}
+                              <div className="flex-1 min-w-0">
+                                <PlayerTrendChart gameStats={gameStats} />
+                              </div>
+
+                              {/* Right column: Coaching notes */}
+                              {ps.notes.length > 0 && (
+                                <div className="md:w-72 shrink-0 border-t md:border-t-0 md:border-l border-border/50 pt-3 md:pt-0 md:pl-4 space-y-2">
+                                  <p className="text-xs font-bold text-violet-600 dark:text-violet-400 flex items-center gap-1">
+                                    <span>📝 Coaching Notes ({ps.notes.length})</span>
+                                  </p>
+                                  <div className="space-y-2 max-h-[140px] overflow-y-auto pr-1">
+                                    {ps.notes.map(({ gameLabel, note }, ni) => (
+                                      <div key={ni} className="text-xs bg-violet-500/5 p-2 rounded-lg border border-violet-500/10">
+                                        <p className="font-bold text-[10px] text-violet-600 dark:text-violet-400 uppercase tracking-wider mb-0.5">{gameLabel}</p>
+                                        <p className="text-foreground whitespace-pre-wrap leading-relaxed">{note}</p>
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
-                              ))}
+                              )}
                             </div>
                           </td>
                         </tr>
