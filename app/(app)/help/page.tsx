@@ -193,6 +193,10 @@ export default function HelpPage() {
             <span className="font-semibold text-foreground w-36 shrink-0">Hold / Break</span>
             <span className="text-muted-foreground">Shown automatically after scoring. Use the Hold/Break checkboxes to manually override if the auto-detection is wrong.</span>
           </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Halftime</span>
+            <span className="text-muted-foreground">Tap <strong className="text-foreground">Half</strong> on the point where the first half ended. A purple <strong className="text-purple-600">½</strong> marker appears in the point strip and a purple HALF line appears in the score grid. The score box then shows the <strong className="text-foreground">1st Half</strong> and <strong className="text-foreground">2nd Half</strong> scores. Tap Half again on the same point to remove it. You can select an earlier point to fix a missed press.</span>
+          </div>
         </div>
 
         <h3 className="text-sm font-semibold text-foreground pt-1">Setting the lineup</h3>
@@ -216,6 +220,10 @@ export default function HelpPage() {
           <div className="p-3 flex gap-3">
             <span className="font-semibold text-foreground w-36 shrink-0">Navigate points</span>
             <span className="text-muted-foreground">Use the point strip at the top of the live panel to jump to any point and review or edit the lineup and stats.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Next Point</span>
+            <span className="text-muted-foreground">After a point is scored, tap <strong className="text-foreground">Next Point →</strong> to move on to the next one. It is available in the line section and in the stats panel. When the opponent scores, the app moves to the next point and scrolls back up to the line section for you.</span>
           </div>
         </div>
 
@@ -310,16 +318,32 @@ export default function HelpPage() {
           <span>📈</span> Season Stats Page
         </h2>
         <p className="text-sm text-muted-foreground">
-          The <strong className="text-foreground">📈 Stats</strong> page aggregates results across all your game sheets.
+          The <strong className="text-foreground">📈 Stats</strong> page rolls up results across your <strong className="text-foreground">finalized</strong> game sheets. Games marked <strong className="text-foreground">Exclude from stats</strong> are not counted.
         </p>
         <div className="rounded-lg border border-border divide-y divide-border text-sm">
           <div className="p-3 flex gap-3">
-            <span className="font-semibold text-foreground w-36 shrink-0">Games tab</span>
-            <span className="text-muted-foreground">All finalized games grouped by tournament. Each row shows opponent, score, W/L, holds, breaks, and hold%. Subtotals per tournament and a season totals row at the bottom. Games marked <strong className="text-foreground">Exclude from stats</strong> appear greyed out and are not counted.</span>
+            <span className="font-semibold text-foreground w-36 shrink-0">Season summary</span>
+            <span className="text-muted-foreground">At the top you will see the win–loss record, points for–against, games played, and your Hold% and Break% for the season.</span>
           </div>
           <div className="p-3 flex gap-3">
-            <span className="font-semibold text-foreground w-36 shrink-0">Players tab</span>
-            <span className="text-muted-foreground">Season leaderboard sorted by points played. Shows goals, assists, D-blocks, throwaways, and drops aggregated across finalized, non-excluded sheets.</span>
+            <span className="font-semibold text-foreground w-36 shrink-0">Competition filter</span>
+            <span className="text-muted-foreground">Use the <strong className="text-foreground">🏆 Competition / League</strong> menu to look at one tournament or league, or leave it on All.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Filter Games</span>
+            <span className="text-muted-foreground">Tap <strong className="text-foreground">📋 Filter Games</strong> to tick or untick individual games (Select All / Clear All). All the stats on the page update to match. This only changes your view, not the sheets themselves.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Top 3 boards</span>
+            <span className="text-muted-foreground">Three small boards show the top three players for <strong className="text-foreground">Points (G+A)</strong>, <strong className="text-foreground">D-Blocks</strong>, and <strong className="text-foreground">Turns</strong> (throwaways plus drops).</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Player Leaderboard</span>
+            <span className="text-muted-foreground">Every player with games played, points played, +/-, G+A, goals, assists, blocks, throwaways, and drops. Tap a column heading to sort by it (tap again to reverse). Tap the notes icon on a player to see coaching notes from their games.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Totals / Per Game / Per Point</span>
+            <span className="text-muted-foreground">Switch the leaderboard between season totals, averages per game, or averages per point played. This helps compare players who have had different amounts of playing time.</span>
           </div>
         </div>
       </section>
@@ -350,6 +374,65 @@ export default function HelpPage() {
           <div className="p-3 flex gap-3">
             <span className="font-semibold text-foreground w-36 shrink-0">Install as app</span>
             <span className="text-muted-foreground">On iOS: tap the Share button then <strong className="text-foreground">Add to Home Screen</strong>. On Android: tap the browser menu then <strong className="text-foreground">Install App</strong>.</span>
+          </div>
+        </div>
+      </section>
+
+      {/* Signing in */}
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-foreground flex items-center gap-2">
+          <span>🔑</span> Signing In &amp; Resetting Your Password
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Sign in with the email and password your team admin set up for you. If you forget your password, you can reset it yourself:
+        </p>
+        <ol className="rounded-lg border border-border divide-y divide-border text-sm">
+          <li className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">1. Ask for a link</span>
+            <span className="text-muted-foreground">On the sign-in page, tap <strong className="text-foreground">Forgot password?</strong>, enter your email, and tap <strong className="text-foreground">Send Reset Link</strong>.</span>
+          </li>
+          <li className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">2. Check your email</span>
+            <span className="text-muted-foreground">Open the email and tap the link. Check your junk or spam folder if it does not show up within a few minutes.</span>
+          </li>
+          <li className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">3. Choose a new password</span>
+            <span className="text-muted-foreground">Enter a new password (at least 8 characters), type it again to confirm, and tap <strong className="text-foreground">Set New Password</strong>. You are then taken straight to your sheets.</span>
+          </li>
+        </ol>
+        <p className="text-sm text-muted-foreground">
+          If you see <em>&quot;That reset link is invalid or has expired&quot;</em>, the link has already been used or is too old. Request a new one from the sign-in page. If you still cannot get in, ask a coach on your team to reset it for you (see below).
+        </p>
+      </section>
+
+      {/* Coaches & Staff */}
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-foreground flex items-center gap-2">
+          <span>🧑‍🏫</span> Coaches &amp; Staff
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          The <strong className="text-foreground">Coaches &amp; Staff</strong> page controls who can see and edit your team&apos;s roster and gamesheets, and holds the team settings.
+        </p>
+        <div className="rounded-lg border border-border divide-y divide-border text-sm">
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Team name</span>
+            <span className="text-muted-foreground">Under <strong className="text-foreground">Team Settings</strong>, edit the name and click Save.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Team format</span>
+            <span className="text-muted-foreground">Choose 7v7 or 4v4 and click Save. See <em>7v7 and 4v4 Formats</em> above.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Add a coach</span>
+            <span className="text-muted-foreground">Enter their email and a password (at least 6 characters), then click <strong className="text-foreground">+ Add Coach</strong>. If they do not have an account yet, one is created for them. Share the password with them so they can sign in.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Reset a coach&apos;s password</span>
+            <span className="text-muted-foreground">Enter the coach&apos;s email again with a new password and click <strong className="text-foreground">+ Add Coach</strong>. Their password is changed and their access stays the same. If they are already on your team the page will say &quot;This coach is already on your team&quot; — that message is expected, and the new password has still been saved. Let the coach know their new password.</span>
+          </div>
+          <div className="p-3 flex gap-3">
+            <span className="font-semibold text-foreground w-36 shrink-0">Remove a coach</span>
+            <span className="text-muted-foreground">Click <strong className="text-foreground">Remove</strong> next to their email, then confirm with <strong className="text-foreground">Yes</strong>. You cannot remove yourself.</span>
           </div>
         </div>
       </section>

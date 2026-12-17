@@ -49,9 +49,9 @@
 - The summary modal still shows "Hold" and "Break" logic derived from starting possession
 - Indoor 4s may not use hold/break terminology — consider replacing with simpler win/loss per point display
 
-### Team Name Edit
-- The team name ("OJ") can only be changed at the initial "Create Team" step
-- There is no settings page to rename the team after creation — add a simple settings route if needed
+### Team Name Edit ✅
+- ~~The team name can only be changed at the initial "Create Team" step~~
+- **Done:** Team Settings on the Coaches & Staff page (`/coaches`) lets you rename the team and change its format (7v7 / 4v4)
 
 ### Multi-User / Shared Access
 - Completed: Coaches management page at `/coaches` allows adding coach accounts by email & password and removing existing coaches.
@@ -61,9 +61,17 @@
 - The roster is cached via `saveCachedRoster` in GameSheet on load
 - If the roster is updated on the /roster page while offline, those changes won't appear in the gamesheet until the next online sync — acceptable for now
 
-### No Password Reset Flow
-- The login page only supports sign-in with existing credentials
-- Add a "Forgot password?" link that calls `supabase.auth.resetPasswordForEmail()` if needed
+### Password Reset Flow ✅
+- ~~The login page only supports sign-in with existing credentials~~
+- **Done:** "Forgot password?" on the login page (`app/page.tsx`) calls `supabase.auth.resetPasswordForEmail()`. The emailed link goes to `/auth/confirm` (`app/auth/confirm/route.ts`), which exchanges the PKCE `code` (or `token_hash`) for a session and forwards to `/auth/reset` (`app/auth/reset/page.tsx`), where the user sets a new password (min. 8 characters) and is redirected to `/sheet`
+- Invalid or expired links redirect to `/?error=invalid-reset-link`, and the login page shows a message asking for a new link
+- Admin alternative: adding an existing coach's email with a new password on `/coaches` updates that account's password (min. 6 characters)
+- **Remaining follow-ups:**
+  - `redirectTo` in `app/page.tsx` is hardcoded to `https://ulti-gamesheet.vercel.app/auth/confirm?next=/auth/reset` — reset emails requested from localhost still link to production. Use `window.location.origin` if local testing is needed
+  - Supabase Auth → URL Configuration must list the production URL (and any preview/local URLs) in the allowed Redirect URLs, otherwise the link falls back to the Site URL
+  - Password length rules differ (8 on self-service reset vs. 6 in the coach form) — align if desired
+  - `addCoachAction` saves the new password for an existing user *before* checking team membership, so resetting a current teammate's password succeeds but the UI shows "This coach is already on your team." Consider returning success (or a "password updated" message) in that case
+  - `addCoachAction` looks users up with `listUsers({ perPage: 100 })`, so accounts beyond the first 100 would not be matched — switch to a direct lookup if the user base grows
 
 ---
 
