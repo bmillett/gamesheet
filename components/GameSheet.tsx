@@ -269,8 +269,9 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
 
   // ── Switch to a different sheet ─────────────────────────────────────────
 
-  function switchSheet(id: string) {
-    const sheet = getSheet(id)
+  // `sheetOverride` lets callers switch to a sheet that was just added and isn't in `sheets` state yet.
+  function switchSheet(id: string, sheetOverride?: SheetEntry) {
+    const sheet = sheetOverride ?? getSheet(id)
     if (!sheet) return
     setSelectedSheetId(id)
     setData(sheet.sheet_data)
@@ -322,7 +323,8 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
         tournament_name: null,
       }
       setSheets((prev) => [newSheet, ...prev])
-      switchSheet(result.id)
+      if (sheetFilter === "finalized") setSheetFilter("active") // new sheets are active
+      switchSheet(result.id, newSheet)
     })
   }
 
@@ -350,7 +352,8 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
       setSheets((prev) => [newSheet, ...prev])
       setShowTemplateModal(false)
       setTemplateName("")
-      switchSheet(result.id)
+      if (sheetFilter === "finalized") setSheetFilter("active") // new sheets are active
+      switchSheet(result.id, newSheet)
     })
   }
 
@@ -371,7 +374,18 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
       setShowDeleteConfirm(false)
 
       if (remainingSheets.length > 0) {
-        switchSheet(remainingSheets[0].id)
+        // Pick a sheet that's visible in the current tab so the dropdown matches what's open.
+        const inTab = remainingSheets.filter((s) =>
+          sheetFilter === "active" ? !s.sheet_data?.isArchived
+            : sheetFilter === "finalized" ? !!s.sheet_data?.isArchived
+            : true
+        )
+        if (inTab.length > 0) {
+          switchSheet(inTab[0].id, inTab[0])
+        } else {
+          setSheetFilter("all")
+          switchSheet(remainingSheets[0].id, remainingSheets[0])
+        }
       } else {
         setSelectedSheetId("")
         setData(emptyData(defaultDividers))
