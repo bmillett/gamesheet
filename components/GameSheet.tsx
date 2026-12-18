@@ -1325,21 +1325,12 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                     placeholder="e.g. Finals vs Furious"
                     className="border border-input rounded-md px-2 py-1.5 text-sm bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring w-44 disabled:opacity-60 disabled:cursor-not-allowed"
                   />
-                  {/* Game date — drives chronological order in stats trends. Defaults to today for new sheets. */}
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="date"
-                      aria-label="Game date"
-                      title="Game date (used to order games in stats trends)"
-                      value={gameDate}
-                      disabled={isReadOnly}
-                      onChange={(e) => {
-                        const val = e.target.value
-                        setGameDate(val)
-                        save({ game_date: val })
-                      }}
-                      className="border border-input rounded-md px-2 py-1 text-xs bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring w-44 disabled:opacity-60 disabled:cursor-not-allowed"
-                    />
+                </div>
+
+                {/* Game date — drives chronological order in stats trends. Defaults to today for new sheets. */}
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label className="text-xs text-muted-foreground font-medium">Date</label>
                     {!isReadOnly && gameDate !== todayLocalISODate() && (
                       <button
                         type="button"
@@ -1348,12 +1339,25 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                           setGameDate(today)
                           save({ game_date: today })
                         }}
-                        className="text-xs text-primary hover:underline whitespace-nowrap"
+                        className="text-xs text-primary hover:underline leading-none"
                       >
                         Today
                       </button>
                     )}
                   </div>
+                  <input
+                    type="date"
+                    aria-label="Game date"
+                    title="Game date (used to order games in stats trends)"
+                    value={gameDate}
+                    disabled={isReadOnly}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setGameDate(val)
+                      save({ game_date: val })
+                    }}
+                    className="border border-input rounded-md px-2 py-1.5 text-sm bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring w-36 disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
                 </div>
 
                 {/* Game number within the day (used to order same-day games in trends) */}
