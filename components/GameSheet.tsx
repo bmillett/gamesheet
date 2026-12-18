@@ -90,6 +90,13 @@ function normalizePlayers(rawPlayers: GameSheetPlayer[], totalSlots: number): (G
   return slots
 }
 
+/** Today's date in the user's local timezone as YYYY-MM-DD (value format for <input type="date">). */
+function todayLocalISODate(): string {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
 function emptyData(defaultDividers: number[]): GameSheetData {
   return {
     players: [],
@@ -124,6 +131,7 @@ interface SheetEntry {
   opponent_name: string | null
   tournament_name: string | null
   field: string | null
+  game_date?: string | null
   sheet_data: GameSheetData
 }
 
@@ -213,6 +221,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   const [opponentName, setOpponentName] = useState(activeSheet?.opponent_name ?? "")
   const [tournamentName, setTournamentName] = useState(activeSheet?.tournament_name ?? "")
   const [fieldName, setFieldName] = useState(activeSheet?.field ?? "")
+  const [gameDate, setGameDate] = useState(activeSheet?.game_date ?? "")
   const [sheetTitle, setSheetTitle] = useState(activeSheet?.sheet_data?.customTitle ?? "")
   const [activePoints, setActivePoints] = useState(
     () => activeSheet?.sheet_data?.totalPoints ?? Math.max(activeSheet?.sheet_data?.points?.length ?? 0, defaultPoints)
@@ -272,6 +281,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
     setOpponentName(sheet.opponent_name ?? "")
     setTournamentName(sheet.tournament_name ?? "")
     setFieldName(sheet.field ?? "")
+    setGameDate(sheet.game_date ?? "")
     setSheetTitle(sheet.sheet_data?.customTitle ?? "")
     setIsEditingArchived(false)
 
@@ -299,13 +309,15 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
 
   function handleCreateBlank() {
     startCreate(async () => {
-      const result = await createSheetAction(teamId)
+      const today = todayLocalISODate()
+      const result = await createSheetAction(teamId, today)
       if ("error" in result) { setSaveError(result.error); return }
 
       const newSheet: SheetEntry = {
         id: result.id,
         opponent_name: null,
         field: null,
+        game_date: today,
         sheet_data: emptyData(defaultDividers),
         tournament_name: null,
       }
@@ -319,7 +331,8 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   function handleDuplicateAsTemplate() {
     if (!selectedSheetId) return
     startClone(async () => {
-      const result = await duplicateSheetAction(selectedSheetId, templateName.trim() || undefined)
+      const today = todayLocalISODate()
+      const result = await duplicateSheetAction(selectedSheetId, templateName.trim() || undefined, today)
       if ("error" in result) {
         setSaveError(result.error)
         setShowTemplateModal(false)
@@ -330,6 +343,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
         id: result.id,
         opponent_name: null,
         field: activeSheet?.field ?? null,
+        game_date: today,
         sheet_data: result.sheet_data,
         tournament_name: null,
       }
@@ -368,7 +382,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   // ── Save ────────────────────────────────────────────────────────────────
 
   const save = useCallback(
-    (patch: Partial<{ opponent_name: string; tournament_name: string; field: string; sheet_data: GameSheetData }>) => {
+    (patch: Partial<{ opponent_name: string; tournament_name: string; field: string; game_date: string; sheet_data: GameSheetData }>) => {
       if (!selectedSheetId) return
 
       const targetData = patch.sheet_data || data
@@ -382,6 +396,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
             opponent_name: patch.opponent_name !== undefined ? patch.opponent_name : s.opponent_name,
             tournament_name: patch.tournament_name !== undefined ? patch.tournament_name : s.tournament_name,
             field: patch.field !== undefined ? patch.field : s.field,
+            game_date: patch.game_date !== undefined ? (patch.game_date || null) : s.game_date,
             sheet_data: targetData,
           }
         })
@@ -392,6 +407,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
         opponentName: patch.opponent_name !== undefined ? patch.opponent_name : opponentName,
         tournamentName: patch.tournament_name !== undefined ? patch.tournament_name : tournamentName,
         field: patch.field !== undefined ? patch.field : fieldName,
+        gameDate: (patch.game_date !== undefined ? patch.game_date : gameDate) || null,
         isArchived,
         excludeFromStats: Boolean(targetData.excludeFromStats),
       }).catch((err) => {
@@ -401,7 +417,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 2000)
     },
-    [teamId, selectedSheetId, data, opponentName, tournamentName, fieldName, sheets]
+    [teamId, selectedSheetId, data, opponentName, tournamentName, fieldName, gameDate, sheets]
   )
 
   const handlePrecacheTournament = async () => {
@@ -418,6 +434,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
           opponent_name: s.opponent_name,
           tournament_name: s.tournament_name,
           field: s.field,
+          game_date: s.game_date ?? null,
           notes: null,
           sheet_data: s.sheet_data,
           updated_at: new Date().toISOString(),
@@ -1308,6 +1325,35 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                     placeholder="e.g. Finals vs Furious"
                     className="border border-input rounded-md px-2 py-1.5 text-sm bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring w-44 disabled:opacity-60 disabled:cursor-not-allowed"
                   />
+                  {/* Game date — drives chronological order in stats trends. Defaults to today for new sheets. */}
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      aria-label="Game date"
+                      title="Game date (used to order games in stats trends)"
+                      value={gameDate}
+                      disabled={isReadOnly}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setGameDate(val)
+                        save({ game_date: val })
+                      }}
+                      className="border border-input rounded-md px-2 py-1 text-xs bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring w-44 disabled:opacity-60 disabled:cursor-not-allowed"
+                    />
+                    {!isReadOnly && gameDate !== todayLocalISODate() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const today = todayLocalISODate()
+                          setGameDate(today)
+                          save({ game_date: today })
+                        }}
+                        className="text-xs text-primary hover:underline whitespace-nowrap"
+                      >
+                        Today
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Game number within the day (used to order same-day games in trends) */}

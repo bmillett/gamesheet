@@ -127,6 +127,7 @@ class SyncEngine {
       opponentName?: string
       tournamentName?: string
       field?: string
+      gameDate?: string | null
       notes?: string
       isArchived?: boolean
       excludeFromStats?: boolean
@@ -148,6 +149,7 @@ class SyncEngine {
       opponent_name: meta?.opponentName !== undefined ? meta.opponentName : existing?.opponent_name || null,
       tournament_name: meta?.tournamentName !== undefined ? meta.tournamentName : existing?.tournament_name || null,
       field: meta?.field !== undefined ? meta.field : existing?.field || null,
+      game_date: meta?.gameDate !== undefined ? meta.gameDate : existing?.game_date ?? null,
       notes: meta?.notes !== undefined ? meta.notes : existing?.notes || null,
       sheet_data: updatedData,
       updated_at: new Date(now).toISOString(),
@@ -166,6 +168,7 @@ class SyncEngine {
         opponentName: meta?.opponentName,
         tournamentName: meta?.tournamentName,
         field: meta?.field,
+        gameDate: meta?.gameDate,
         notes: meta?.notes,
         isArchived: meta?.isArchived,
       },
@@ -213,6 +216,7 @@ class SyncEngine {
               opponent_name?: string
               tournament_name?: string
               field?: string
+              game_date?: string | null
             } = {
               sheet_data: action.payload.data,
             }
@@ -224,6 +228,9 @@ class SyncEngine {
             }
             if (action.payload.field !== undefined) {
               patch.field = action.payload.field
+            }
+            if (action.payload.gameDate !== undefined) {
+              patch.game_date = action.payload.gameDate || null
             }
             
 

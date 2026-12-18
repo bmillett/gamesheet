@@ -17,6 +17,7 @@ export interface LocalGameSheet {
   opponent_name: string | null
   tournament_name: string | null
   field: string | null
+  game_date?: string | null
   notes: string | null
   sheet_data: GameSheetData
   updated_at: string
@@ -34,6 +35,7 @@ export interface PendingSyncAction {
     opponentName?: string
     tournamentName?: string
     field?: string
+    gameDate?: string | null
     notes?: string
     isArchived?: boolean
     excludeFromStats?: boolean

@@ -32,12 +32,12 @@ const DEFAULT_SHEET_DATA: GameSheetData = {
   customTitle: "",
 }
 
-export async function createSheetAction(teamId: string) {
+export async function createSheetAction(teamId: string, gameDate?: string) {
   try {
     const { supabase } = await assertAuth()
     const { data, error } = await supabase
       .from("game_sheets")
-      .insert({ team_id: teamId, sheet_data: DEFAULT_SHEET_DATA })
+      .insert({ team_id: teamId, sheet_data: DEFAULT_SHEET_DATA, ...(gameDate ? { game_date: gameDate } : {}) })
       .select("id")
       .single()
     if (error) return { error: error.message }
@@ -54,7 +54,7 @@ export async function updateSheetAction(
     opponent_name: string
     tournament_name: string
     field: string
-    game_date: string
+    game_date: string | null
     sheet_data: GameSheetData
   }>
 ) {
@@ -90,7 +90,8 @@ export async function deleteSheetAction(sheetId: string) {
 
 export async function duplicateSheetAction(
   sourceSheetId: string,
-  newTitle?: string
+  newTitle?: string,
+  gameDate?: string
 ) {
   try {
     const { supabase } = await assertAuth()
@@ -114,7 +115,7 @@ export async function duplicateSheetAction(
 
     const { data, error } = await supabase
       .from("game_sheets")
-      .insert({ team_id: source.team_id, sheet_data: newData })
+      .insert({ team_id: source.team_id, sheet_data: newData, ...(gameDate ? { game_date: gameDate } : {}) })
       .select("id, sheet_data")
       .single()
     if (error) return { error: error.message }

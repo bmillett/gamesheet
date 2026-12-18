@@ -260,14 +260,22 @@ function parseTitleGameNumber(title: string | undefined): number | null {
   return m ? parseInt(m[1], 10) : null
 }
 
+/** Calendar-day sort key for a sheet (game_date, else the day it was created). */
+function sheetDayKey(s: GameSheetRow): number {
+  if (s.game_date) return new Date(s.game_date).getTime() // YYYY-MM-DD -> UTC midnight
+  // No game date: use the calendar day of creation so same-day sheets still tie
+  const c = new Date(s.created_at)
+  return Date.UTC(c.getFullYear(), c.getMonth(), c.getDate())
+}
+
 /**
  * Chronological comparator. game_date has no time of day, so same-day games are
  * tie-broken by: explicit gameNumber, trailing number in the title, created_at, then id.
  * (updated_at is intentionally not used — it changes on every edit.)
  */
 function compareSheetsChronologically(a: GameSheetRow, b: GameSheetRow): number {
-  const ta = a.game_date ? new Date(a.game_date).getTime() : new Date(a.created_at).getTime()
-  const tb = b.game_date ? new Date(b.game_date).getTime() : new Date(b.created_at).getTime()
+  const ta = sheetDayKey(a)
+  const tb = sheetDayKey(b)
   if (ta !== tb) return ta - tb
 
   const na = a.sheet_data.gameNumber
@@ -794,7 +802,7 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
               {visibleCheckboxSheets.map((s) => {
                 const label = s.opponent_name ? `vs ${s.opponent_name}` : "Blank Game"
                 const dateStr = s.game_date
-                  ? new Date(s.game_date).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+                  ? new Date(s.game_date).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })
                   : s.created_at
                   ? new Date(s.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })
                   : ""
