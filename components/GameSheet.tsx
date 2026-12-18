@@ -1310,6 +1310,26 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                   />
                 </div>
 
+                {/* Game number within the day (used to order same-day games in trends) */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-muted-foreground font-medium">Game #</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={displayData.gameNumber ?? ""}
+                    disabled={isReadOnly}
+                    onChange={(e) => {
+                      const n = parseInt(e.target.value, 10)
+                      const next = { ...displayData, gameNumber: Number.isFinite(n) && n > 0 ? n : undefined }
+                      setData(next)
+                      save({ sheet_data: next })
+                    }}
+                    placeholder="1"
+                    title="Order of this game within its day (optional)"
+                    className="border border-input rounded-md px-2 py-1.5 text-sm bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring w-16 disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+
                 {/* Tournament Name */}
                 <div className="flex flex-col gap-1">
                   <label className="text-xs text-muted-foreground font-medium">Tournament</label>

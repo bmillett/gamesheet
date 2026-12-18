@@ -81,6 +81,8 @@ export interface GameSheetData {
   isArchived?: boolean
   excludeFromStats?: boolean
   customTitle?: string
+  /** Optional order of this game within its day (1, 2, ...). Used to order same-day games in trend charts. */
+  gameNumber?: number
   injuredPlayerIds?: string[]
   startingPossession?: "offense" | "defense"
   startingEnd?: "left" | "right"

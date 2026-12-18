@@ -254,13 +254,40 @@ interface TrendStats {
   pointsPlayed: number
 }
 
+/** Extracts a trailing game number from a title, e.g. "Week 3 Game 2" / "Gm2" / "G 2" -> 2 */
+function parseTitleGameNumber(title: string | undefined): number | null {
+  const m = title?.trim().match(/\b(?:game|gm|g)\s*#?\s*(\d+)\s*$/i)
+  return m ? parseInt(m[1], 10) : null
+}
+
+/**
+ * Chronological comparator. game_date has no time of day, so same-day games are
+ * tie-broken by: explicit gameNumber, trailing number in the title, created_at, then id.
+ * (updated_at is intentionally not used — it changes on every edit.)
+ */
+function compareSheetsChronologically(a: GameSheetRow, b: GameSheetRow): number {
+  const ta = a.game_date ? new Date(a.game_date).getTime() : new Date(a.created_at).getTime()
+  const tb = b.game_date ? new Date(b.game_date).getTime() : new Date(b.created_at).getTime()
+  if (ta !== tb) return ta - tb
+
+  const na = a.sheet_data.gameNumber
+  const nb = b.sheet_data.gameNumber
+  if (na != null && nb != null && na !== nb) return na - nb
+
+  const tna = parseTitleGameNumber(a.sheet_data.customTitle)
+  const tnb = parseTitleGameNumber(b.sheet_data.customTitle)
+  if (tna != null && tnb != null && tna !== tnb) return tna - tnb
+
+  const ca = new Date(a.created_at).getTime()
+  const cb = new Date(b.created_at).getTime()
+  if (ca !== cb) return ca - cb
+
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
 function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
-  // Sort sheets chronologically by date
-  const sortedSheets = [...sheets].sort((a, b) => {
-    const ta = a.game_date ? new Date(a.game_date).getTime() : new Date(a.created_at).getTime()
-    const tb = b.game_date ? new Date(b.game_date).getTime() : new Date(b.created_at).getTime()
-    return ta - tb
-  })
+  // Sort sheets chronologically by date, tie-breaking same-day games
+  const sortedSheets = [...sheets].sort(compareSheetsChronologically)
 
   // Extract this player's stats for each game
   const gameStats: TrendStats[] = sortedSheets.map((sheet) => {
