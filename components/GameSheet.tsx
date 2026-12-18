@@ -34,6 +34,7 @@ import {
   duplicateSheetAction,
 } from "@/lib/data/actions"
 import { syncEngine } from "@/lib/offline/sync-engine"
+import { compareSheetsChronologically } from "@/lib/sheet-order"
 import { saveCachedRoster, getLocalSheet, saveLocalSheet } from "@/lib/offline/db"
 import { triggerHaptic } from "@/lib/utils/haptics"
 import { getExpectedRatio, countGenders, getRatioStatus } from "@/lib/utils/gender-ratio"
@@ -132,8 +133,12 @@ interface SheetEntry {
   tournament_name: string | null
   field: string | null
   game_date?: string | null
+  created_at?: string
   sheet_data: GameSheetData
 }
+
+/** Newest game first (date, then game number / title number / creation time). */
+const compareNewestFirst = (a: SheetEntry, b: SheetEntry) => compareSheetsChronologically(b, a)
 
 interface GameSheetProps {
   teamId: string
@@ -173,15 +178,17 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
 
   const [selectedSheetId, setSelectedSheetId] = useState<string>(() => {
     // Pick first active sheet if available, otherwise first sheet
-    const firstActive = initialSheets.find((s) => !s.sheet_data?.isArchived)
-    return firstActive?.id ?? initialSheets[0]?.id ?? ""
+    const ordered = [...initialSheets].sort(compareNewestFirst)
+    const firstActive = ordered.find((s) => !s.sheet_data?.isArchived)
+    return firstActive?.id ?? ordered[0]?.id ?? ""
   })
 
   const [selectedPointsBySheet, setSelectedPointsBySheet] = useState<Record<string, number>>({})
 
   const [selectedLivePoint, setSelectedLivePoint] = useState<number>(() => {
-    const firstActive = initialSheets.find((s) => !s.sheet_data?.isArchived)
-    const initialSheet = firstActive ?? initialSheets[0]
+    const ordered = [...initialSheets].sort(compareNewestFirst)
+    const firstActive = ordered.find((s) => !s.sheet_data?.isArchived)
+    const initialSheet = firstActive ?? ordered[0]
     if (initialSheet?.sheet_data?.points) {
       const points = initialSheet.sheet_data.points
       let lastMarkedIdx = -1
@@ -213,7 +220,8 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   }
 
   // Active sheet - if selectedSheetId is not found (e.g. empty or deleted), fallback to first sheet
-  const activeSheet = getSheet(selectedSheetId) ?? sheets[0]
+  const orderedSheets = [...sheets].sort(compareNewestFirst)
+  const activeSheet = getSheet(selectedSheetId) ?? orderedSheets[0]
 
   const [data, setData] = useState<GameSheetData>(
     () => activeSheet?.sheet_data ?? emptyData(defaultDividers)
@@ -375,7 +383,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
 
       if (remainingSheets.length > 0) {
         // Pick a sheet that's visible in the current tab so the dropdown matches what's open.
-        const inTab = remainingSheets.filter((s) =>
+        const inTab = [...remainingSheets].sort(compareNewestFirst).filter((s) =>
           sheetFilter === "active" ? !s.sheet_data?.isArchived
             : sheetFilter === "finalized" ? !!s.sheet_data?.isArchived
             : true
@@ -384,7 +392,8 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
           switchSheet(inTab[0].id, inTab[0])
         } else {
           setSheetFilter("all")
-          switchSheet(remainingSheets[0].id, remainingSheets[0])
+          const first = [...remainingSheets].sort(compareNewestFirst)[0]
+          switchSheet(first.id, first)
         }
       } else {
         setSelectedSheetId("")
@@ -1032,7 +1041,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
   const tournamentDate = ""  // no event-linked dates in standalone app
 
   // Filter sheets for switcher
-  const filteredSheets = sheets.filter((s) => {
+  const filteredSheets = orderedSheets.filter((s) => {
     if (sheetFilter === "active") return !s.sheet_data?.isArchived
     if (sheetFilter === "finalized") return !!s.sheet_data?.isArchived
     return true
@@ -1078,7 +1087,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                 type="button"
                 onClick={() => {
                   setSheetFilter("active")
-                  const firstActive = sheets.find((s) => !s.sheet_data?.isArchived)
+                  const firstActive = orderedSheets.find((s) => !s.sheet_data?.isArchived)
                   if (firstActive && getSheet(selectedSheetId)?.sheet_data?.isArchived) {
                     switchSheet(firstActive.id)
                   }
@@ -1093,7 +1102,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                 type="button"
                 onClick={() => {
                   setSheetFilter("finalized")
-                  const firstFinalized = sheets.find((s) => s.sheet_data?.isArchived)
+                  const firstFinalized = orderedSheets.find((s) => s.sheet_data?.isArchived)
                   if (firstFinalized && !getSheet(selectedSheetId)?.sheet_data?.isArchived) {
                     switchSheet(firstFinalized.id)
                   }
@@ -1151,7 +1160,7 @@ export function GameSheet({ teamId, teamName = "OJ", playersPerSide = 7, teamPla
                     type="button"
                     onClick={() => {
                       setSheetFilter("all")
-                      switchSheet(sheets[0].id)
+                      switchSheet(orderedSheets[0].id)
                     }}
                     className="text-xs text-primary underline"
                   >

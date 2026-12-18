@@ -9,6 +9,7 @@
 
 import React, { useMemo, useState } from "react"
 import type { GameSheetData, GameSheetPoint, GameSheetRow, RosterPlayer } from "@/types/types"
+import { compareSheetsChronologically } from "@/lib/sheet-order"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -252,45 +253,6 @@ interface TrendStats {
   turnovers: number
   plusMinus: number
   pointsPlayed: number
-}
-
-/** Extracts a trailing game number from a title, e.g. "Week 3 Game 2" / "Gm2" / "G 2" -> 2 */
-function parseTitleGameNumber(title: string | undefined): number | null {
-  const m = title?.trim().match(/\b(?:game|gm|g)\s*#?\s*(\d+)\s*$/i)
-  return m ? parseInt(m[1], 10) : null
-}
-
-/** Calendar-day sort key for a sheet (game_date, else the day it was created). */
-function sheetDayKey(s: GameSheetRow): number {
-  if (s.game_date) return new Date(s.game_date).getTime() // YYYY-MM-DD -> UTC midnight
-  // No game date: use the calendar day of creation so same-day sheets still tie
-  const c = new Date(s.created_at)
-  return Date.UTC(c.getFullYear(), c.getMonth(), c.getDate())
-}
-
-/**
- * Chronological comparator. game_date has no time of day, so same-day games are
- * tie-broken by: explicit gameNumber, trailing number in the title, created_at, then id.
- * (updated_at is intentionally not used — it changes on every edit.)
- */
-function compareSheetsChronologically(a: GameSheetRow, b: GameSheetRow): number {
-  const ta = sheetDayKey(a)
-  const tb = sheetDayKey(b)
-  if (ta !== tb) return ta - tb
-
-  const na = a.sheet_data.gameNumber
-  const nb = b.sheet_data.gameNumber
-  if (na != null && nb != null && na !== nb) return na - nb
-
-  const tna = parseTitleGameNumber(a.sheet_data.customTitle)
-  const tnb = parseTitleGameNumber(b.sheet_data.customTitle)
-  if (tna != null && tnb != null && tna !== tnb) return tna - tnb
-
-  const ca = new Date(a.created_at).getTime()
-  const cb = new Date(b.created_at).getTime()
-  if (ca !== cb) return ca - cb
-
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
 function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
