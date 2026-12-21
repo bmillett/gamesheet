@@ -231,3 +231,99 @@ export function liftIndex(
   if (t == null || a == null) return null
   return shrinkLift(t - a, denom(together), denom(apart), k)
 }
+
+// ---------------------------------------------------------------------------
+// Pair scores (used by the proximity map and pair matrix)
+// ---------------------------------------------------------------------------
+
+export type ChemistryMetric = "net" | "outcome" | "hold" | "break"
+
+const rate = (num: number, den: number): number | null => (den > 0 ? (num / den) * 100 : null)
+
+export const CHEMISTRY_METRICS: Record<
+  ChemistryMetric,
+  {
+    label: string
+    /** Unit appended to a displayed lift, e.g. " pp" */
+    unit: string
+    digits: number
+    lift: (together: ChemistryBucket, apart: ChemistryBucket, smoothingMultiplier: number) => number | null
+  }
+> = {
+  net: {
+    label: `Net lift /${INDEX_POINTS}`,
+    unit: "",
+    digits: 1,
+    lift: (t, a, m) => liftIndex(netPer10, (b) => b.points, t, a, SHRINKAGE_K.net * m),
+  },
+  outcome: {
+    label: `Wins above exp /${INDEX_POINTS}`,
+    unit: "",
+    digits: 1,
+    lift: (t, a, m) => liftIndex(outcomePer10, (b) => b.scored, t, a, SHRINKAGE_K.outcome * m),
+  },
+  hold: {
+    label: "Hold% lift",
+    unit: " pp",
+    digits: 0,
+    lift: (t, a, m) =>
+      liftIndex((b) => rate(b.holds, b.offPoints), (b) => b.offPoints, t, a, SHRINKAGE_K.hold * m),
+  },
+  break: {
+    label: "Break% lift",
+    unit: " pp",
+    digits: 0,
+    lift: (t, a, m) =>
+      liftIndex((b) => rate(b.breaks, b.defPoints), (b) => b.defPoints, t, a, SHRINKAGE_K.break * m),
+  },
+}
+
+export interface PairScore {
+  /** Symmetric lift: average of each player's view of the pairing; null if neither has data */
+  lift: number | null
+  /** Points both players were on the field */
+  together: number
+}
+
+/**
+ * Chemistry for every pair among playerIds. Result is keyed [a][b] and is
+ * symmetric ([a][b] equals [b][a]).
+ */
+export function computePairScores(
+  sheets: GameSheetRow[],
+  playerIds: string[],
+  scope: ChemistryScope,
+  metric: ChemistryMetric,
+  smoothingMultiplier: number
+): Map<string, Map<string, PairScore>> {
+  const cfg = CHEMISTRY_METRICS[metric]
+  // directed[a][b] = a's view of playing with b
+  const directed = new Map<string, Map<string, { lift: number | null; together: number }>>()
+  playerIds.forEach((a) => {
+    const row = new Map<string, { lift: number | null; together: number }>()
+    computeLineChemistry(sheets, a, scope).mates.forEach((m) => {
+      row.set(m.playerId, {
+        lift: cfg.lift(m.together, m.apart, smoothingMultiplier),
+        together: m.together.points,
+      })
+    })
+    directed.set(a, row)
+  })
+
+  const out = new Map<string, Map<string, PairScore>>()
+  playerIds.forEach((a) => {
+    const row = new Map<string, PairScore>()
+    playerIds.forEach((b) => {
+      if (a === b) return
+      const ab = directed.get(a)?.get(b)
+      const ba = directed.get(b)?.get(a)
+      const lifts = [ab?.lift, ba?.lift].filter((v): v is number => v != null)
+      row.set(b, {
+        lift: lifts.length > 0 ? lifts.reduce((s, v) => s + v, 0) / lifts.length : null,
+        together: ab?.together ?? ba?.together ?? 0,
+      })
+    })
+    out.set(a, row)
+  })
+  return out
+}

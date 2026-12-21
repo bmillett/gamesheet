@@ -14,8 +14,12 @@
 
 import React, { useMemo, useState } from "react"
 import type { GameSheetRow, RosterPlayer } from "@/types/types"
+import { PairMatrix, ProximityMap, type ProximityMate } from "@/components/ChemistryMaps"
 import {
+  CHEMISTRY_METRICS,
   computeLineChemistry,
+  computePairScores,
+  type ChemistryMetric,
   liftIndex,
   netPer10,
   outcomePer10,
@@ -91,6 +95,8 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
   const [minPoints, setMinPoints] = useState<number>(5)
   const [sortField, setSortField] = useState<SortField>("netLift")
   const [smoothingChoice, setSmoothingChoice] = useState<SmoothingChoice>("auto")
+  const [view, setView] = useState<"table" | "map" | "matrix">("table")
+  const [metric, setMetric] = useState<ChemistryMetric>("net")
 
   // Auto picks a level from the number of included games
   const suggested = suggestSmoothing(sheets.length)
@@ -148,6 +154,29 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
       })
   }, [result, minPoints, sortField, mult])
 
+  const mapMates = useMemo<ProximityMate[]>(() => {
+    if (!result || view !== "map") return []
+    const genders = new Map(players.map((p) => [p.id, p.gender]))
+    return result.mates
+      .filter((m) => m.together.points >= minPoints)
+      .map((m) => ({
+        id: m.playerId,
+        name: names.get(m.playerId) ?? m.playerId,
+        gender: genders.get(m.playerId) ?? "",
+        lift: CHEMISTRY_METRICS[metric].lift(m.together, m.apart, mult),
+        together: m.together.points,
+        apart: m.apart.points,
+      }))
+  }, [result, view, players, names, minPoints, metric, mult])
+
+  const pairScores = useMemo(
+    () =>
+      view === "matrix"
+        ? computePairScores(sheets, playerIdsByPlayingTime, scope, metric, mult)
+        : null,
+    [view, sheets, playerIdsByPlayingTime, scope, metric, mult]
+  )
+
   if (playerIdsByPlayingTime.length === 0) return null
 
   const columns: { key: SortField; label: string; title: string }[] = [
@@ -173,6 +202,44 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
       <div className="flex flex-col gap-2 px-4 py-2.5 bg-muted/60 border-b border-border">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <span className="font-semibold text-sm text-foreground">🤝 Line Chemistry</span>
+
+          <div className="flex items-center gap-1 bg-background/80 dark:bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
+            {([
+              ["table", "Table"],
+              ["map", "Proximity map"],
+              ["matrix", "Pair matrix"],
+            ] as const).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setView(v)}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  view === v
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {view !== "table" && (
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              Measure
+              <select
+                value={metric}
+                onChange={(e) => setMetric(e.target.value as ChemistryMetric)}
+                className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                {(Object.keys(CHEMISTRY_METRICS) as ChemistryMetric[]).map((k) => (
+                  <option key={k} value={k}>
+                    {CHEMISTRY_METRICS[k].label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <select
             value={selectedId}
@@ -257,7 +324,21 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
         )}
       </div>
 
-      {rows.length === 0 ? (
+      {view === "map" ? (
+        <ProximityMap selectedName={names.get(selectedId) ?? selectedId} mates={mapMates} metric={metric} />
+      ) : view === "matrix" ? (
+        pairScores && (
+          <PairMatrix
+            playerIds={playerIdsByPlayingTime}
+            names={names}
+            scores={pairScores}
+            metric={metric}
+            minPoints={minPoints}
+            selectedId={selectedId}
+            onSelect={setPlayerId}
+          />
+        )
+      ) : rows.length === 0 ? (
         <p className="px-4 py-4 text-xs text-muted-foreground">
           No line-mates with at least {minPoints} points together. Lower the minimum to see more.
         </p>
