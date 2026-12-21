@@ -934,6 +934,8 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                     { key: "dBlocks" as const, label: isPerGame ? "Blocks/G" : isPerPoint ? "Blocks/Pt" : "Blocks", align: "text-center" },
                     { key: "throwaways" as const, label: isPerGame ? "T-Aways/G" : isPerPoint ? "T-Aways/Pt" : "T-Aways", align: "text-center" },
                     { key: "drops" as const, label: isPerGame ? "Drops/G" : isPerPoint ? "Drops/Pt" : "Drops", align: "text-center" },
+                    { key: "holdPct" as const, label: "Hold%", align: "text-center" },
+                    { key: "breakPct" as const, label: "Break%", align: "text-center" },
                   ]).map(({ key, label, align }) => {
                     const isActive = sortField === key
                     return (

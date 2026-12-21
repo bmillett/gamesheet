@@ -44,7 +44,6 @@ const SMOOTHING_LABELS: Record<SmoothingLevel, string> = {
   heavy: "Heavy",
 }
 
-
 type SortField = "points" | "netLift" | "outcomeLift" | "holdLift" | "breakLift"
 
 const pct = (num: number, den: number): number | null => (den > 0 ? (num / den) * 100 : null)
