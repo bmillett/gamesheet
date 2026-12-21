@@ -40,6 +40,14 @@ interface PlayerSeasonStats {
   throwaways: number
   drops: number
   plusMinus: number // (Goals + Assists + D-Blocks) - (Turns + Drops)
+  /** Scored points where we started on offense while this player was on the field */
+  offPoints: number
+  /** Of offPoints, how many we held (scored) */
+  holds: number
+  /** Scored points where we started on defense while this player was on the field */
+  defPoints: number
+  /** Of defPoints, how many we broke (scored) */
+  breaks: number
   /** Notes keyed by game label (opponent / sheet title) */
   notes: { gameLabel: string; note: string }[]
 }
@@ -103,6 +111,33 @@ function deriveGameStats(sheet: GameSheetRow): GameStats {
   }
 }
 
+type PointOutcome = "hold" | "broken" | "break" | "theirHold"
+
+/**
+ * Classifies a scored point by who started on offense and who scored.
+ * Mirrors the hold/break logic in deriveGameStats. Returns null for unscored points.
+ *  - hold:      we started on O and scored
+ *  - broken:    we started on O and they scored
+ *  - break:     we started on D and scored
+ *  - theirHold: we started on D and they scored
+ */
+function getPointOutcome(data: GameSheetData, idx: number): PointOutcome | null {
+  const pt = data.points[idx]
+  if (pt.scorer !== "us" && pt.scorer !== "them") return null
+
+  let expectedPoss: "offense" | "defense" = data.startingPossession || "offense"
+  if (idx > 0) {
+    const prev = data.points[idx - 1]
+    if (prev.scorer === "us") expectedPoss = "defense"
+    else if (prev.scorer === "them") expectedPoss = "offense"
+  }
+
+  if (pt.scorer === "us") {
+    return pt.isCleanHold || (expectedPoss === "offense" && !pt.isCleanBreak) ? "hold" : "break"
+  }
+  return expectedPoss === "defense" ? "theirHold" : "broken"
+}
+
 function aggregatePlayerStats(
   sheets: GameSheetRow[], // should already be pre-filtered to finalized, non-excluded
   rosterPlayers: RosterPlayer[]
@@ -125,13 +160,16 @@ function aggregatePlayerStats(
       throwaways: 0,
       drops: 0,
       plusMinus: 0,
+      offPoints: 0,
+      holds: 0,
+      defPoints: 0,
+      breaks: 0,
       notes: [],
     })
   })
 
   sheets.forEach((sheet) => {
     const data = sheet.sheet_data
-    const startPoss = data.startingPossession || "offense"
 
     // Build a playerId → displayName map from this sheet's player slots
     // (handles players removed from roster but recorded in old sheets)
@@ -143,12 +181,7 @@ function aggregatePlayerStats(
     const playersInThisGame = new Set<string>()
 
     data.points.forEach((pt: GameSheetPoint, idx: number) => {
-      let expectedPoss: "offense" | "defense" = startPoss
-      if (idx > 0) {
-        const prev = data.points[idx - 1]
-        if (prev.scorer === "us") expectedPoss = "defense"
-        else if (prev.scorer === "them") expectedPoss = "offense"
-      }
+      const outcome = getPointOutcome(data, idx)
 
       pt.playerIds.forEach((pid) => {
         if (!statsMap.has(pid)) {
@@ -167,12 +200,24 @@ function aggregatePlayerStats(
             throwaways: 0,
             drops: 0,
             plusMinus: 0,
+            offPoints: 0,
+            holds: 0,
+            defPoints: 0,
+            breaks: 0,
             notes: [],
           })
         }
         playersInThisGame.add(pid)
         const entry = statsMap.get(pid)!
         entry.pointsPlayed++
+
+        if (outcome === "hold" || outcome === "broken") {
+          entry.offPoints++
+          if (outcome === "hold") entry.holds++
+        } else if (outcome === "break" || outcome === "theirHold") {
+          entry.defPoints++
+          if (outcome === "break") entry.breaks++
+        }
       })
 
       if (pt.scorer === "us" && pt.goalScorerId) {
@@ -234,13 +279,16 @@ function aggregatePlayerStats(
 // Component
 // ---------------------------------------------------------------------------
 
-type PlayerSortField = "displayName" | "gamesPlayed" | "pointsPlayed" | "plusMinus" | "totalPoints" | "goals" | "assists" | "dBlocks" | "throwaways" | "drops"
+type PlayerSortField = "displayName" | "gamesPlayed" | "pointsPlayed" | "plusMinus" | "totalPoints" | "goals" | "assists" | "dBlocks" | "throwaways" | "drops" | "holdPct" | "breakPct"
 type SortDirection = "asc" | "desc"
 type StatDisplayMode = "totals" | "perGame" | "perPoint"
 
 function getPlayerSortValue(ps: PlayerSeasonStats, field: PlayerSortField, mode: StatDisplayMode): number {
   if (field === "displayName") return 0
   if (field === "gamesPlayed") return ps.gamesPlayed
+  // Hold/break rates are already ratios; -1 sorts players with no O/D points last (desc)
+  if (field === "holdPct") return ps.offPoints > 0 ? ps.holds / ps.offPoints : -1
+  if (field === "breakPct") return ps.defPoints > 0 ? ps.breaks / ps.defPoints : -1
   const raw = ps[field]
   if (mode === "perGame") return ps.gamesPlayed === 0 ? 0 : raw / ps.gamesPlayed
   if (mode === "perPoint") return ps.pointsPlayed === 0 ? 0 : raw / ps.pointsPlayed
@@ -1029,10 +1077,32 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                         <td className="px-3 py-2 text-center tabular-nums text-foreground">{dBlocksVal}</td>
                         <td className="px-3 py-2 text-center tabular-nums text-foreground">{turnsVal}</td>
                         <td className="px-3 py-2 text-center tabular-nums text-foreground">{dropsVal}</td>
+                        <td
+                          className="px-3 py-2 text-center tabular-nums text-foreground"
+                          title={`Held ${ps.holds} of ${ps.offPoints} scored points that started on offense while on the field`}
+                        >
+                          {ps.offPoints > 0 ? (
+                            <>
+                              {Math.round((ps.holds / ps.offPoints) * 100)}%
+                              <span className="text-[10px] text-muted-foreground ml-1">({ps.holds}/{ps.offPoints})</span>
+                            </>
+                          ) : "—"}
+                        </td>
+                        <td
+                          className="px-3 py-2 text-center tabular-nums text-foreground"
+                          title={`Broke ${ps.breaks} of ${ps.defPoints} scored points that started on defense while on the field`}
+                        >
+                          {ps.defPoints > 0 ? (
+                            <>
+                              {Math.round((ps.breaks / ps.defPoints) * 100)}%
+                              <span className="text-[10px] text-muted-foreground ml-1">({ps.breaks}/{ps.defPoints})</span>
+                            </>
+                          ) : "—"}
+                        </td>
                       </tr>
                       {isExpanded && (
                         <tr className={`border-b border-border/50 last:border-0 ${rowBg}`}>
-                          <td colSpan={10} className="px-4 py-3 bg-muted/20 dark:bg-muted/5">
+                          <td colSpan={12} className="px-4 py-3 bg-muted/20 dark:bg-muted/5">
                             <div className="flex flex-col md:flex-row gap-4 items-stretch justify-between">
                               {/* Left column: Trend Line chart */}
                               <div className="flex-1 min-w-0">
