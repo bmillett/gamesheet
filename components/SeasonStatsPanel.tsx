@@ -272,79 +272,120 @@ function getPlayerSortValue(ps: PlayerSeasonStats, field: PlayerSortField, mode:
 
 interface TrendStats {
   gameLabel: string
+  goals: number
+  assists: number
+  dBlocks: number
+  throwaways: number
+  drops: number
   posActions: number
   turnovers: number
   plusMinus: number
   pointsPlayed: number
 }
 
+/** Recent form = last RECENT_MIN_GAMES games, extended back until the window has this many points */
+const RECENT_MIN_GAMES = 3
+const TREND_MIN_POINTS = 15
+/** Gap must exceed this many standard errors of point-to-point noise to show an arrow */
+const TREND_Z_THRESHOLD = 1
+
+type TrendReason = "ok" | "tooFewGames" | "tooFewPoints"
+
 function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
   // Sort sheets chronologically by date, tie-breaking same-day games
   const sortedSheets = [...sheets].sort(compareSheetsChronologically)
 
+  // Net (good - bad) for every point the player played, per game, for noise estimation
+  const pointNetsByGame: number[][] = []
+
   // Extract this player's stats for each game
-  const gameStats: TrendStats[] = sortedSheets.map((sheet) => {
+  const gameStats: TrendStats[] = []
+  sortedSheets.forEach((sheet) => {
     const data = sheet.sheet_data
     const gameLabel = data.customTitle?.trim()
       || (sheet.opponent_name?.trim() ? `vs ${sheet.opponent_name.trim()}` : "Game")
-    
+
     let goals = 0
     let assists = 0
     let dBlocks = 0
     let throwaways = 0
     let drops = 0
-    let pointsPlayed = 0
+    const pointNets: number[] = []
 
-    // Count points played in this game
     data.points.forEach((pt) => {
-      if (pt.playerIds.includes(playerId)) {
-        pointsPlayed++
-        if (pt.goalScorerId === playerId) goals++
-        if (pt.assistPlayerId === playerId) assists++
-        if (pt.playerStats && pt.playerStats[playerId]) {
-          const s = pt.playerStats[playerId]
-          dBlocks += s.dBlocks || 0
-          throwaways += s.throwaways || 0
-          drops += s.drops || 0
-        }
-      }
+      if (!pt.playerIds.includes(playerId)) return
+      const g = pt.goalScorerId === playerId ? 1 : 0
+      const a = pt.assistPlayerId === playerId ? 1 : 0
+      const s = pt.playerStats?.[playerId]
+      const d = s?.dBlocks || 0
+      const t = (s?.throwaways || 0) + (s?.drops || 0)
+      goals += g
+      assists += a
+      dBlocks += d
+      throwaways += s?.throwaways || 0
+      drops += s?.drops || 0
+      pointNets.push(g + a + d - t)
     })
 
+    if (pointNets.length === 0) return
     const posActions = goals + assists + dBlocks
     const turnovers = throwaways + drops
-    const plusMinus = posActions - turnovers
-
-    return {
+    gameStats.push({
       gameLabel,
+      goals,
+      assists,
+      dBlocks,
+      throwaways,
+      drops,
       posActions,
       turnovers,
-      plusMinus,
-      pointsPlayed,
-    }
-  }).filter((gs) => gs.pointsPlayed > 0)
+      plusMinus: posActions - turnovers,
+      pointsPlayed: pointNets.length,
+    })
+    pointNetsByGame.push(pointNets)
+  })
 
-  // Calculate Trend
+  // Trend = recent window vs. all earlier games, in net per point
   let trend: "up" | "down" | "stable" = "stable"
   let trendValue = 0
+  let reason: TrendReason = "ok"
+  let recentGames = 0
+  let recentPoints = 0
+  let recentNet = 0
+  let baselinePoints = 0
+  let baselineNet = 0
 
-  if (gameStats.length >= 2) {
-    const mid = Math.floor(gameStats.length / 2)
-    const firstHalf = gameStats.slice(0, mid)
-    const secondHalf = gameStats.slice(mid)
+  if (gameStats.length < 2) {
+    reason = "tooFewGames"
+  } else {
+    // Grow the window from the newest game until it has enough games and points
+    let start = gameStats.length
+    while (start > 0 && (gameStats.length - start < RECENT_MIN_GAMES || recentPoints < TREND_MIN_POINTS)) {
+      start--
+      recentPoints += gameStats[start].pointsPlayed
+    }
+    recentGames = gameStats.length - start
+    const recent = gameStats.slice(start)
+    const baseline = gameStats.slice(0, start)
+    recentNet = recent.reduce((s, g) => s + g.plusMinus, 0)
+    baselinePoints = baseline.reduce((s, g) => s + g.pointsPlayed, 0)
+    baselineNet = baseline.reduce((s, g) => s + g.plusMinus, 0)
 
-    const sum1 = firstHalf.reduce((sum, s) => sum + s.plusMinus, 0)
-    const pts1 = firstHalf.reduce((sum, s) => sum + s.pointsPlayed, 0)
-    const avg1 = pts1 > 0 ? sum1 / pts1 : 0
+    if (recentPoints < TREND_MIN_POINTS || baselinePoints < TREND_MIN_POINTS) {
+      reason = "tooFewPoints"
+    } else {
+      const recentRate = recentNet / recentPoints
+      const baselineRate = baselineNet / baselinePoints
+      trendValue = recentRate - baselineRate
 
-    const sum2 = secondHalf.reduce((sum, s) => sum + s.plusMinus, 0)
-    const pts2 = secondHalf.reduce((sum, s) => sum + s.pointsPlayed, 0)
-    const avg2 = pts2 > 0 ? sum2 / pts2 : 0
-
-    trendValue = avg2 - avg1
-    if (trendValue > 0.05) {
-      trend = "up"
-    } else if (trendValue < -0.05) {
-      trend = "down"
+      // Point-to-point noise (SD of net per point) across the data used, to size a standard error for the gap
+      const all = pointNetsByGame.flat()
+      const mean = all.reduce((s, v) => s + v, 0) / all.length
+      const sd = Math.sqrt(all.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, all.length - 1))
+      const se = sd * Math.sqrt(1 / recentPoints + 1 / baselinePoints)
+      if (se > 0 && Math.abs(trendValue) / se >= TREND_Z_THRESHOLD) {
+        trend = trendValue > 0 ? "up" : "down"
+      }
     }
   }
 
@@ -352,8 +393,26 @@ function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
     trend,
     trendValue,
     gameStats,
+    reason,
+    recentGames,
+    recentPoints,
+    recentRate: recentPoints > 0 ? recentNet / recentPoints : 0,
+    baselinePoints,
+    baselineRate: baselinePoints > 0 ? baselineNet / baselinePoints : 0,
   }
 }
+
+function describeTrend(t: ReturnType<typeof getPlayerTrend>): string {
+  if (t.reason === "tooFewGames") return "Not enough games to show a trend"
+  if (t.reason === "tooFewPoints") {
+    return `Not enough points to show a trend (needs ${TREND_MIN_POINTS}+ recent and earlier)`
+  }
+  const fmt = (v: number) => `${v > 0 ? "+" : ""}${(v * 10).toFixed(1)}`
+  const label = t.trend === "up" ? "Trending UP" : t.trend === "down" ? "Trending DOWN" : "Stable form"
+  return `${label}: last ${t.recentGames} game${t.recentGames === 1 ? "" : "s"} (${t.recentPoints} pts) ${fmt(t.recentRate)} net per 10 pts vs ${fmt(t.baselineRate)} in earlier games (${t.baselinePoints} pts)`
+}
+
+const TREND_WINDOW = 3
 
 function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
   if (gameStats.length === 0) {
@@ -363,99 +422,116 @@ function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
   }
 
   const width = 500
-  const height = 150
+  const height = 175
   const paddingX = 40
-  const paddingY = 25
+  const paddingTop = 25
+  const paddingBottom = 38
 
-  // Find max value to scale Y axis (with a baseline of at least 2)
-  const maxVal = Math.max(
-    ...gameStats.map((s) => s.posActions),
-    ...gameStats.map((s) => s.turnovers),
-    2
-  )
-
-  // Map each stats point to coordinate space
-  const points = gameStats.map((s, i) => {
-    const x = gameStats.length > 1
-      ? paddingX + (i / (gameStats.length - 1)) * (width - paddingX * 2)
-      : width / 2
-
-    const yPos = height - paddingY - (s.posActions / maxVal) * (height - paddingY * 2)
-    const yNeg = height - paddingY - (s.turnovers / maxVal) * (height - paddingY * 2)
-
+  // Per-10-point rates so games with different playing time are comparable
+  const per10 = (n: number, pts: number) => (pts > 0 ? (n / pts) * 10 : 0)
+  const rows = gameStats.map((s, i) => {
+    const win = gameStats.slice(Math.max(0, i - TREND_WINDOW + 1), i + 1)
+    const winPts = win.reduce((sum, g) => sum + g.pointsPlayed, 0)
+    const winNet = win.reduce((sum, g) => sum + g.plusMinus, 0)
     return {
-      x,
-      yPos,
-      yNeg,
-      label: s.gameLabel,
-      posVal: s.posActions,
-      negVal: s.turnovers,
+      ...s,
+      good10: per10(s.posActions, s.pointsPlayed),
+      bad10: per10(s.turnovers, s.pointsPlayed),
+      avgNet10: per10(winNet, winPts),
     }
   })
 
-  // Build SVG path strings
-  let posPath = ""
-  let negPath = ""
+  const maxVal = Math.max(...rows.map((r) => Math.max(r.good10, r.bad10, r.avgNet10)), 2)
+  const minVal = Math.min(0, ...rows.map((r) => r.avgNet10))
+  const range = maxVal - minVal || 1
+  const plotH = height - paddingTop - paddingBottom
+  const yOf = (v: number) => paddingTop + (1 - (v - minVal) / range) * plotH
+  const xOf = (i: number) =>
+    rows.length > 1 ? paddingX + (i / (rows.length - 1)) * (width - paddingX * 2) : width / 2
 
-  if (points.length > 1) {
-    posPath = `M ${points[0].x} ${points[0].yPos} ` + points.slice(1).map(p => `L ${p.x} ${p.yPos}`).join(" ")
-    negPath = `M ${points[0].x} ${points[0].yNeg} ` + points.slice(1).map(p => `L ${p.x} ${p.yNeg}`).join(" ")
-  }
+  const path = (pick: (r: (typeof rows)[number]) => number) =>
+    rows.length > 1
+      ? `M ${xOf(0)} ${yOf(pick(rows[0]))} ` + rows.slice(1).map((r, i) => `L ${xOf(i + 1)} ${yOf(pick(r))}`).join(" ")
+      : ""
+
+  const fmt1 = (v: number) => (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1))
+  const ticks = [minVal, (minVal + maxVal) / 2, maxVal]
 
   return (
     <div className="bg-card dark:bg-muted/10 rounded-xl p-3 border border-border/50 max-w-2xl">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
         <p className="text-xs font-bold text-foreground flex items-center gap-1">
           <span>📈 Performance Trajectory</span>
-          <span className="text-[10px] text-muted-foreground font-normal">({gameStats.length} games played)</span>
+          <span className="text-[10px] text-muted-foreground font-normal">
+            ({gameStats.length} games played, per 10 points)
+          </span>
         </p>
-        <div className="flex items-center gap-3 text-[10px]">
+        <div className="flex flex-wrap items-center gap-3 text-[10px]">
           <span className="flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> Good Stats (G+A+D)
+            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> Good (G+A+D)
           </span>
           <span className="flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400">
-            <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> Turnovers (T+D)
+            <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> Turns (Throwaways+Drops)
+          </span>
+          <span className="flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400">
+            <span className="w-2 h-2 rounded-full bg-sky-500 inline-block" /> Net, {TREND_WINDOW}-game avg
           </span>
         </div>
       </div>
 
       <div className="relative overflow-x-auto">
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[450px] h-[150px] select-none">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[450px] h-[175px] select-none">
           {/* Grid lines */}
-          {[0, 0.5, 1].map((ratio, idx) => {
-            const y = paddingY + ratio * (height - paddingY * 2)
-            const val = Math.round((1 - ratio) * maxVal)
+          {ticks.map((val, idx) => {
+            const y = yOf(val)
             return (
               <g key={idx}>
                 <line x1={paddingX} y1={y} x2={width - paddingX} y2={y} className="stroke-border/40" strokeDasharray="3,3" strokeWidth={1} />
-                <text x={paddingX - 8} y={y + 4} className="fill-muted-foreground font-semibold tabular-nums text-[9px]" textAnchor="end">{val}</text>
+                <text x={paddingX - 8} y={y + 4} className="fill-muted-foreground font-semibold tabular-nums text-[9px]" textAnchor="end">{Math.round(val)}</text>
               </g>
             )
           })}
+          {minVal < 0 && (
+            <line x1={paddingX} y1={yOf(0)} x2={width - paddingX} y2={yOf(0)} className="stroke-border" strokeWidth={1} />
+          )}
 
           {/* SVG Paths */}
-          {points.length > 1 && (
+          {rows.length > 1 && (
             <>
-              <path d={posPath} className="stroke-emerald-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-              <path d={negPath} className="stroke-rose-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" strokeDasharray="2,2" />
+              <path d={path((r) => r.good10)} className="stroke-emerald-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+              <path d={path((r) => r.bad10)} className="stroke-rose-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" strokeDasharray="2,2" />
+              <path d={path((r) => r.avgNet10)} className="stroke-sky-500 fill-none" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
             </>
           )}
 
           {/* Points & Labels */}
-          {points.map((p, idx) => (
-            <g key={idx}>
-              <line x1={p.x} y1={paddingY} x2={p.x} y2={height - paddingY} className="stroke-border/20" strokeWidth={1} />
-              <circle cx={p.x} cy={p.yPos} r={4} className="fill-emerald-500 stroke-background" strokeWidth={1.5} />
-              <text x={p.x} y={p.yPos - 8} className="fill-emerald-600 dark:fill-emerald-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{p.posVal}</text>
+          {rows.map((r, idx) => {
+            const x = xOf(idx)
+            // Games with very few points swing wildly per 10; draw them faint
+            const lowSample = r.pointsPlayed < 5
+            return (
+              <g key={idx} opacity={lowSample ? 0.5 : 1}>
+                <title>
+                  {`${r.gameLabel}: ${r.pointsPlayed} pts — G ${r.goals}, A ${r.assists}, D ${r.dBlocks}, throwaways ${r.throwaways}, drops ${r.drops}. Per 10: good ${fmt1(r.good10)}, turns ${fmt1(r.bad10)}${lowSample ? " (small sample)" : ""}`}
+                </title>
+                <line x1={x} y1={paddingTop} x2={x} y2={height - paddingBottom} className="stroke-border/20" strokeWidth={1} />
+                <circle cx={x} cy={yOf(r.good10)} r={4} className="fill-emerald-500 stroke-background" strokeWidth={1.5} />
+                <text x={x} y={yOf(r.good10) - 8} className="fill-emerald-600 dark:fill-emerald-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{fmt1(r.good10)}</text>
 
-              <circle cx={p.x} cy={p.yNeg} r={4} className="fill-rose-500 stroke-background" strokeWidth={1.5} />
-              <text x={p.x} y={p.yNeg + 13} className="fill-rose-600 dark:fill-rose-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{p.negVal}</text>
+                <circle cx={x} cy={yOf(r.bad10)} r={4} className="fill-rose-500 stroke-background" strokeWidth={1.5} />
+                <text x={x} y={yOf(r.bad10) + 13} className="fill-rose-600 dark:fill-rose-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{fmt1(r.bad10)}</text>
 
-              <text x={p.x} y={height - 8} className="fill-muted-foreground text-[8px] font-semibold" textAnchor="middle">
-                {p.label.length > 12 ? p.label.slice(0, 10) + ".." : p.label}
-              </text>
-            </g>
-          ))}
+                <circle cx={x} cy={yOf(r.avgNet10)} r={3} className="fill-sky-500 stroke-background" strokeWidth={1.5} />
+
+                <text x={x} y={height - 22} className="fill-muted-foreground text-[8px] font-semibold" textAnchor="middle">
+                  {r.gameLabel.length > 12 ? r.gameLabel.slice(0, 10) + ".." : r.gameLabel}
+                </text>
+                <text x={x} y={height - 10} className="fill-muted-foreground/70 text-[8px]" textAnchor="middle">
+                  {r.pointsPlayed} pts
+                </text>
+              </g>
+            )
+          })}
         </svg>
       </div>
     </div>
@@ -983,7 +1059,9 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                   const turnsVal = fmt(ps.throwaways)
                   const dropsVal = fmt(ps.drops)
 
-                  const { trend, trendValue, gameStats } = getPlayerTrend(ps.playerId, includedSheets)
+                  const trendInfo = getPlayerTrend(ps.playerId, includedSheets)
+                  const { trend, gameStats } = trendInfo
+                  const trendTitle = describeTrend(trendInfo)
 
                   return (
                     <React.Fragment key={ps.playerId}>
@@ -1009,21 +1087,21 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                             {trend === "up" ? (
                               <span
                                 className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 inline-flex items-center gap-0.5 shrink-0"
-                                title={`Trending UP (+${trendValue.toFixed(2)} +/- per point between halves of their games)`}
+                                title={trendTitle}
                               >
                                 ↗
                               </span>
                             ) : trend === "down" ? (
                               <span
                                 className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-100 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300 inline-flex items-center gap-0.5 shrink-0"
-                                title={`Trending DOWN (${trendValue.toFixed(2)} +/- per point between halves of their games)`}
+                                title={trendTitle}
                               >
                                 ↘
                               </span>
                             ) : (
                               <span
                                 className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-muted text-muted-foreground inline-flex items-center gap-0.5 shrink-0"
-                                title="Stable Form"
+                                title={trendTitle}
                               >
                                 →
                               </span>
