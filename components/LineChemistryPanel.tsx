@@ -19,10 +19,13 @@ import {
   liftIndex,
   netPer10,
   outcomePer10,
+  suggestSmoothing,
   INDEX_POINTS,
   SHRINKAGE_K,
+  SMOOTHING_MULTIPLIER,
   type ChemistryBucket,
   type ChemistryScope,
+  type SmoothingLevel,
 } from "@/lib/utils/line-chemistry"
 
 interface LineChemistryPanelProps {
@@ -31,6 +34,16 @@ interface LineChemistryPanelProps {
   /** Player ids ordered by points played; first is the default selection */
   playerIdsByPlayingTime: string[]
 }
+
+type SmoothingChoice = "auto" | SmoothingLevel
+
+const SMOOTHING_LABELS: Record<SmoothingLevel, string> = {
+  off: "Off",
+  light: "Light",
+  standard: "Standard",
+  heavy: "Heavy",
+}
+
 
 type SortField = "points" | "netLift" | "outcomeLift" | "holdLift" | "breakLift"
 
@@ -78,6 +91,12 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
   const [scope, setScope] = useState<ChemistryScope>("line")
   const [minPoints, setMinPoints] = useState<number>(5)
   const [sortField, setSortField] = useState<SortField>("netLift")
+  const [smoothingChoice, setSmoothingChoice] = useState<SmoothingChoice>("auto")
+
+  // Auto picks a level from the number of included games
+  const suggested = suggestSmoothing(sheets.length)
+  const smoothing: SmoothingLevel = smoothingChoice === "auto" ? suggested : smoothingChoice
+  const mult = SMOOTHING_MULTIPLIER[smoothing]
 
   // Names: current roster first, then fall back to names recorded on sheets
   const names = useMemo(() => {
@@ -106,11 +125,11 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
       .filter((m) => m.together.points >= minPoints)
       .map((m) => ({
         ...m,
-        netLift: liftIndex(netPer10, (b) => b.points, m.together, m.apart),
-        outcomeLift: liftIndex(outcomePer10, (b) => b.scored, m.together, m.apart),
+        netLift: liftIndex(netPer10, (b) => b.points, m.together, m.apart, SHRINKAGE_K.net * mult),
+        outcomeLift: liftIndex(outcomePer10, (b) => b.scored, m.together, m.apart, SHRINKAGE_K.outcome * mult),
         // Hold/break lift is in percentage points
-        holdLift: liftIndex(holdRate, (b) => b.offPoints, m.together, m.apart),
-        breakLift: liftIndex(breakRate, (b) => b.defPoints, m.together, m.apart),
+        holdLift: liftIndex(holdRate, (b) => b.offPoints, m.together, m.apart, SHRINKAGE_K.hold * mult),
+        breakLift: liftIndex(breakRate, (b) => b.defPoints, m.together, m.apart, SHRINKAGE_K.break * mult),
       }))
       .sort((a, b) => {
         const val = (r: typeof a): number => {
@@ -128,7 +147,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
         const cmp = va === vb ? 0 : vb > va ? 1 : -1
         return cmp || b.together.points - a.together.points
       })
-  }, [result, minPoints, sortField])
+  }, [result, minPoints, sortField, mult])
 
   if (playerIdsByPlayingTime.length === 0) return null
 
@@ -201,6 +220,23 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
               className="w-14 rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
             />
           </label>
+
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            Smoothing
+            <select
+              value={smoothingChoice}
+              onChange={(e) => setSmoothingChoice(e.target.value as SmoothingChoice)}
+              className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+              title="How strongly results from small samples are pulled toward zero"
+            >
+              <option value="auto">Auto ({SMOOTHING_LABELS[suggested]})</option>
+              {(Object.keys(SMOOTHING_LABELS) as SmoothingLevel[]).map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {SMOOTHING_LABELS[lvl]}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         {baseline && baseline.points > 0 && (
@@ -208,8 +244,16 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
             {names.get(selectedId) ?? selectedId} played {baseline.points} pts · baseline net/{INDEX_POINTS}{" "}
             <span className={`font-semibold ${tone(netPer10(baseline))}`}>{fmtSigned(netPer10(baseline))}</span> · Hold%{" "}
             {fmtPct(holdRate(baseline))} · Break% {fmtPct(breakRate(baseline))}. Lifts compare each line-mate
-            together vs. apart, per {INDEX_POINTS} points, and are pulled toward 0 for small samples (strength{" "}
-            {SHRINKAGE_K}). Positive is good.
+            together vs. apart, per {INDEX_POINTS} points. Positive is good.
+          </p>
+        )}
+        {baseline && baseline.points > 0 && (
+          <p className="text-[11px] text-muted-foreground">
+            <span className="font-semibold">Smoothing: {SMOOTHING_LABELS[smoothing]}
+              {smoothingChoice === "auto" ? ` (auto, from ${sheets.length} game${sheets.length === 1 ? "" : "s"})` : ""}.</span>{" "}
+            {smoothing === "off"
+              ? "Raw together-minus-apart numbers. A pair with only a few points together can look great or terrible by luck."
+              : "Pulls results toward zero when two players haven't shared many points, so a few lucky points don't look like chemistry. Use Heavy early in a season or with few games; Light when you have lots of data. Switch to Off to see the raw numbers."}
           </p>
         )}
       </div>

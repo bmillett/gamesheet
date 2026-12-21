@@ -16,8 +16,33 @@ import { getPointOutcome, type PointOutcome } from "@/lib/utils/point-outcome"
 /** "self" counts only the chosen player's actions; "line" counts everyone on the field. */
 export type ChemistryScope = "self" | "line"
 
-/** Shrinkage strength: a lift based on m points is scaled by m / (m + K). */
-export const SHRINKAGE_K = 10
+/**
+ * Shrinkage strength: a lift based on m points is scaled by m / (m + K).
+ * Win/lose based metrics are much noisier than action counts, so they get a larger K.
+ */
+export const SHRINKAGE_K = {
+  net: 10,
+  outcome: 25,
+  hold: 25,
+  break: 25,
+} as const
+export type ShrinkageMetric = keyof typeof SHRINKAGE_K
+
+export type SmoothingLevel = "off" | "light" | "standard" | "heavy"
+/** Multiplier applied to each metric's base K */
+export const SMOOTHING_MULTIPLIER: Record<SmoothingLevel, number> = {
+  off: 0,
+  light: 0.5,
+  standard: 1,
+  heavy: 2,
+}
+
+/** Suggests a smoothing level from how many games are included: less data, more skepticism */
+export function suggestSmoothing(gameCount: number): SmoothingLevel {
+  if (gameCount < 4) return "heavy"
+  if (gameCount < 10) return "standard"
+  return "light"
+}
 /** Indexes are expressed per this many points (roughly a game's worth). */
 export const INDEX_POINTS = 10
 
@@ -186,11 +211,11 @@ export function outcomePer10(b: ChemistryBucket): number | null {
   return b.scored > 0 ? ((b.wins - b.expectedWins) / b.scored) * INDEX_POINTS : null
 }
 
-/** Shrinks a lift toward 0 based on the smaller of the two samples */
-export function shrinkLift(lift: number | null, nTogether: number, nApart: number): number | null {
+/** Shrinks a lift toward 0 based on the smaller of the two samples. k = 0 returns the raw lift. */
+export function shrinkLift(lift: number | null, nTogether: number, nApart: number, k: number): number | null {
   if (lift == null) return null
   const m = Math.min(nTogether, nApart)
-  return lift * (m / (m + SHRINKAGE_K))
+  return m + k > 0 ? lift * (m / (m + k)) : lift
 }
 
 /** Together-minus-apart lift for a metric, shrunk for sample size. Null when either side has no data. */
@@ -198,10 +223,11 @@ export function liftIndex(
   metric: (b: ChemistryBucket) => number | null,
   denom: (b: ChemistryBucket) => number,
   together: ChemistryBucket,
-  apart: ChemistryBucket
+  apart: ChemistryBucket,
+  k: number
 ): number | null {
   const t = metric(together)
   const a = metric(apart)
   if (t == null || a == null) return null
-  return shrinkLift(t - a, denom(together), denom(apart))
+  return shrinkLift(t - a, denom(together), denom(apart), k)
 }
