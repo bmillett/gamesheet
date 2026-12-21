@@ -281,24 +281,34 @@ interface TrendStats {
   turnovers: number
   plusMinus: number
   pointsPlayed: number
+  /** Net per 10 pts over the player's most recent window of points ending with this game; null until the window has TREND_MIN_POINTS */
+  rolling10: number | null
 }
 
-/** Recent form = last RECENT_MIN_GAMES games, extended back until the window has this many points */
-const RECENT_MIN_GAMES = 3
+/** Recent form window = about this many games' worth of the player's own points (spans game boundaries) */
+const RECENT_GAMES_EQUIVALENT = 3
+/** The window (and the earlier baseline) must contain at least this many points */
 const TREND_MIN_POINTS = 15
 /** Gap must exceed this many standard errors of point-to-point noise to show an arrow */
 const TREND_Z_THRESHOLD = 1
 
 type TrendReason = "ok" | "tooFewGames" | "tooFewPoints"
 
+const sumRange = (arr: number[], from: number, to: number) => {
+  let s = 0
+  for (let i = from; i < to; i++) s += arr[i]
+  return s
+}
+
 function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
   // Sort sheets chronologically by date, tie-breaking same-day games
   const sortedSheets = [...sheets].sort(compareSheetsChronologically)
 
-  // Net (good - bad) for every point the player played, per game, for noise estimation
-  const pointNetsByGame: number[][] = []
+  // Net (good - bad) for every point the player played, in order across the whole season
+  const pointNets: number[] = []
+  // Cumulative point count at the end of each game
+  const gameEnds: number[] = []
 
-  // Extract this player's stats for each game
   const gameStats: TrendStats[] = []
   sortedSheets.forEach((sheet) => {
     const data = sheet.sheet_data
@@ -310,7 +320,7 @@ function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
     let dBlocks = 0
     let throwaways = 0
     let drops = 0
-    const pointNets: number[] = []
+    let played = 0
 
     data.points.forEach((pt) => {
       if (!pt.playerIds.includes(playerId)) return
@@ -325,9 +335,10 @@ function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
       throwaways += s?.throwaways || 0
       drops += s?.drops || 0
       pointNets.push(g + a + d - t)
+      played++
     })
 
-    if (pointNets.length === 0) return
+    if (played === 0) return
     const posActions = goals + assists + dBlocks
     const turnovers = throwaways + drops
     gameStats.push({
@@ -340,52 +351,50 @@ function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
       posActions,
       turnovers,
       plusMinus: posActions - turnovers,
-      pointsPlayed: pointNets.length,
+      pointsPlayed: played,
+      rolling10: null,
     })
-    pointNetsByGame.push(pointNets)
+    gameEnds.push(pointNets.length)
   })
 
-  // Trend = recent window vs. all earlier games, in net per point
+  const totalPoints = pointNets.length
+  // Window size: ~3 games of this player's own playing time, never below the minimum
+  const windowPoints = gameStats.length > 0
+    ? Math.max(TREND_MIN_POINTS, Math.round((RECENT_GAMES_EQUIVALENT * totalPoints) / gameStats.length))
+    : TREND_MIN_POINTS
+
+  // Rolling net per 10 pts at the end of each game, over the last windowPoints points up to then
+  gameStats.forEach((gs, i) => {
+    const end = gameEnds[i]
+    const start = Math.max(0, end - windowPoints)
+    const n = end - start
+    gs.rolling10 = n >= TREND_MIN_POINTS ? (sumRange(pointNets, start, end) / n) * 10 : null
+  })
+
+  // Arrow: the final window vs. everything before it
   let trend: "up" | "down" | "stable" = "stable"
   let trendValue = 0
   let reason: TrendReason = "ok"
-  let recentGames = 0
-  let recentPoints = 0
-  let recentNet = 0
-  let baselinePoints = 0
-  let baselineNet = 0
+
+  const recentStart = Math.max(0, totalPoints - windowPoints)
+  const recentPoints = totalPoints - recentStart
+  const baselinePoints = recentStart
+  const recentRate = recentPoints > 0 ? sumRange(pointNets, recentStart, totalPoints) / recentPoints : 0
+  const baselineRate = baselinePoints > 0 ? sumRange(pointNets, 0, recentStart) / baselinePoints : 0
 
   if (gameStats.length < 2) {
     reason = "tooFewGames"
+  } else if (recentPoints < TREND_MIN_POINTS || baselinePoints < TREND_MIN_POINTS) {
+    reason = "tooFewPoints"
   } else {
-    // Grow the window from the newest game until it has enough games and points
-    let start = gameStats.length
-    while (start > 0 && (gameStats.length - start < RECENT_MIN_GAMES || recentPoints < TREND_MIN_POINTS)) {
-      start--
-      recentPoints += gameStats[start].pointsPlayed
-    }
-    recentGames = gameStats.length - start
-    const recent = gameStats.slice(start)
-    const baseline = gameStats.slice(0, start)
-    recentNet = recent.reduce((s, g) => s + g.plusMinus, 0)
-    baselinePoints = baseline.reduce((s, g) => s + g.pointsPlayed, 0)
-    baselineNet = baseline.reduce((s, g) => s + g.plusMinus, 0)
+    trendValue = recentRate - baselineRate
 
-    if (recentPoints < TREND_MIN_POINTS || baselinePoints < TREND_MIN_POINTS) {
-      reason = "tooFewPoints"
-    } else {
-      const recentRate = recentNet / recentPoints
-      const baselineRate = baselineNet / baselinePoints
-      trendValue = recentRate - baselineRate
-
-      // Point-to-point noise (SD of net per point) across the data used, to size a standard error for the gap
-      const all = pointNetsByGame.flat()
-      const mean = all.reduce((s, v) => s + v, 0) / all.length
-      const sd = Math.sqrt(all.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, all.length - 1))
-      const se = sd * Math.sqrt(1 / recentPoints + 1 / baselinePoints)
-      if (se > 0 && Math.abs(trendValue) / se >= TREND_Z_THRESHOLD) {
-        trend = trendValue > 0 ? "up" : "down"
-      }
+    // Point-to-point noise (SD of net per point) sizes a standard error for the gap
+    const mean = totalPoints > 0 ? sumRange(pointNets, 0, totalPoints) / totalPoints : 0
+    const variance = pointNets.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, totalPoints - 1)
+    const se = Math.sqrt(variance) * Math.sqrt(1 / recentPoints + 1 / baselinePoints)
+    if (se > 0 && Math.abs(trendValue) / se >= TREND_Z_THRESHOLD) {
+      trend = trendValue > 0 ? "up" : "down"
     }
   }
 
@@ -394,27 +403,35 @@ function getPlayerTrend(playerId: string, sheets: GameSheetRow[]) {
     trendValue,
     gameStats,
     reason,
-    recentGames,
+    windowPoints,
     recentPoints,
-    recentRate: recentPoints > 0 ? recentNet / recentPoints : 0,
+    recentRate,
     baselinePoints,
-    baselineRate: baselinePoints > 0 ? baselineNet / baselinePoints : 0,
+    baselineRate,
+    /** Net per 10 pts before the recent window; null when there isn't enough to compare against */
+    baseline10: baselinePoints >= TREND_MIN_POINTS ? baselineRate * 10 : null,
   }
 }
 
 function describeTrend(t: ReturnType<typeof getPlayerTrend>): string {
   if (t.reason === "tooFewGames") return "Not enough games to show a trend"
   if (t.reason === "tooFewPoints") {
-    return `Not enough points to show a trend (needs ${TREND_MIN_POINTS}+ recent and earlier)`
+    return `Not enough points to show a trend (needs ${TREND_MIN_POINTS}+ in the recent window and before it)`
   }
   const fmt = (v: number) => `${v > 0 ? "+" : ""}${(v * 10).toFixed(1)}`
   const label = t.trend === "up" ? "Trending UP" : t.trend === "down" ? "Trending DOWN" : "Stable form"
-  return `${label}: last ${t.recentGames} game${t.recentGames === 1 ? "" : "s"} (${t.recentPoints} pts) ${fmt(t.recentRate)} net per 10 pts vs ${fmt(t.baselineRate)} in earlier games (${t.baselinePoints} pts)`
+  return `${label}: last ${t.recentPoints} pts (about ${RECENT_GAMES_EQUIVALENT} games) ${fmt(t.recentRate)} net per 10 pts vs ${fmt(t.baselineRate)} before that (${t.baselinePoints} pts)`
 }
 
-const TREND_WINDOW = 3
-
-function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
+function PlayerTrendChart({
+  gameStats,
+  windowPoints,
+  baseline10,
+}: {
+  gameStats: TrendStats[]
+  windowPoints: number
+  baseline10: number | null
+}) {
   if (gameStats.length === 0) {
     return (
       <p className="text-xs text-muted-foreground italic py-4">No points played in selected games to plot trend.</p>
@@ -429,30 +446,34 @@ function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
 
   // Per-10-point rates so games with different playing time are comparable
   const per10 = (n: number, pts: number) => (pts > 0 ? (n / pts) * 10 : 0)
-  const rows = gameStats.map((s, i) => {
-    const win = gameStats.slice(Math.max(0, i - TREND_WINDOW + 1), i + 1)
-    const winPts = win.reduce((sum, g) => sum + g.pointsPlayed, 0)
-    const winNet = win.reduce((sum, g) => sum + g.plusMinus, 0)
-    return {
-      ...s,
-      good10: per10(s.posActions, s.pointsPlayed),
-      bad10: per10(s.turnovers, s.pointsPlayed),
-      avgNet10: per10(winNet, winPts),
-    }
-  })
+  const rows = gameStats.map((s) => ({
+    ...s,
+    good10: per10(s.posActions, s.pointsPlayed),
+    bad10: per10(s.turnovers, s.pointsPlayed),
+  }))
 
-  const maxVal = Math.max(...rows.map((r) => Math.max(r.good10, r.bad10, r.avgNet10)), 2)
-  const minVal = Math.min(0, ...rows.map((r) => r.avgNet10))
+  const allVals = [
+    ...rows.flatMap((r) => [r.good10, r.bad10]),
+    ...rows.map((r) => r.rolling10).filter((v): v is number => v != null),
+    ...(baseline10 != null ? [baseline10] : []),
+  ]
+  const maxVal = Math.max(...allVals, 2)
+  const minVal = Math.min(0, ...allVals)
   const range = maxVal - minVal || 1
   const plotH = height - paddingTop - paddingBottom
   const yOf = (v: number) => paddingTop + (1 - (v - minVal) / range) * plotH
   const xOf = (i: number) =>
     rows.length > 1 ? paddingX + (i / (rows.length - 1)) * (width - paddingX * 2) : width / 2
 
-  const path = (pick: (r: (typeof rows)[number]) => number) =>
-    rows.length > 1
-      ? `M ${xOf(0)} ${yOf(pick(rows[0]))} ` + rows.slice(1).map((r, i) => `L ${xOf(i + 1)} ${yOf(pick(r))}`).join(" ")
-      : ""
+  const path = (pick: (r: (typeof rows)[number]) => number | null) => {
+    let d = ""
+    rows.forEach((r, i) => {
+      const v = pick(r)
+      if (v == null) return
+      d += `${d ? "L" : "M"} ${xOf(i)} ${yOf(v)} `
+    })
+    return d.trim()
+  }
 
   const fmt1 = (v: number) => (Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(1))
   const ticks = [minVal, (minVal + maxVal) / 2, maxVal]
@@ -474,8 +495,13 @@ function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
             <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> Turns (Throwaways+Drops)
           </span>
           <span className="flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400">
-            <span className="w-2 h-2 rounded-full bg-sky-500 inline-block" /> Net, {TREND_WINDOW}-game avg
+            <span className="w-2 h-2 rounded-full bg-sky-500 inline-block" /> Net, last {windowPoints} pts
           </span>
+          {baseline10 != null && (
+            <span className="flex items-center gap-1 font-semibold text-sky-600/70 dark:text-sky-400/70">
+              <span className="w-3 border-t border-dashed border-sky-500 inline-block" /> Earlier avg
+            </span>
+          )}
         </div>
       </div>
 
@@ -494,13 +520,24 @@ function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
           {minVal < 0 && (
             <line x1={paddingX} y1={yOf(0)} x2={width - paddingX} y2={yOf(0)} className="stroke-border" strokeWidth={1} />
           )}
+          {baseline10 != null && (
+            <line
+              x1={paddingX}
+              y1={yOf(baseline10)}
+              x2={width - paddingX}
+              y2={yOf(baseline10)}
+              className="stroke-sky-500/70"
+              strokeDasharray="5,4"
+              strokeWidth={1.5}
+            />
+          )}
 
           {/* SVG Paths */}
           {rows.length > 1 && (
             <>
               <path d={path((r) => r.good10)} className="stroke-emerald-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
               <path d={path((r) => r.bad10)} className="stroke-rose-500 fill-none" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" strokeDasharray="2,2" />
-              <path d={path((r) => r.avgNet10)} className="stroke-sky-500 fill-none" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
+              <path d={path((r) => r.rolling10)} className="stroke-sky-500 fill-none" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
             </>
           )}
 
@@ -512,7 +549,7 @@ function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
             return (
               <g key={idx} opacity={lowSample ? 0.5 : 1}>
                 <title>
-                  {`${r.gameLabel}: ${r.pointsPlayed} pts — G ${r.goals}, A ${r.assists}, D ${r.dBlocks}, throwaways ${r.throwaways}, drops ${r.drops}. Per 10: good ${fmt1(r.good10)}, turns ${fmt1(r.bad10)}${lowSample ? " (small sample)" : ""}`}
+                  {`${r.gameLabel}: ${r.pointsPlayed} pts — G ${r.goals}, A ${r.assists}, D ${r.dBlocks}, throwaways ${r.throwaways}, drops ${r.drops}. Per 10: good ${fmt1(r.good10)}, turns ${fmt1(r.bad10)}${r.rolling10 != null ? `, net over last ${windowPoints} pts ${r.rolling10 > 0 ? "+" : ""}${fmt1(r.rolling10)}` : ""}${lowSample ? " (small sample)" : ""}`}
                 </title>
                 <line x1={x} y1={paddingTop} x2={x} y2={height - paddingBottom} className="stroke-border/20" strokeWidth={1} />
                 <circle cx={x} cy={yOf(r.good10)} r={4} className="fill-emerald-500 stroke-background" strokeWidth={1.5} />
@@ -521,7 +558,9 @@ function PlayerTrendChart({ gameStats }: { gameStats: TrendStats[] }) {
                 <circle cx={x} cy={yOf(r.bad10)} r={4} className="fill-rose-500 stroke-background" strokeWidth={1.5} />
                 <text x={x} y={yOf(r.bad10) + 13} className="fill-rose-600 dark:fill-rose-400 font-bold tabular-nums text-[9px]" textAnchor="middle">{fmt1(r.bad10)}</text>
 
-                <circle cx={x} cy={yOf(r.avgNet10)} r={3} className="fill-sky-500 stroke-background" strokeWidth={1.5} />
+                {r.rolling10 != null && (
+                  <circle cx={x} cy={yOf(r.rolling10)} r={3} className="fill-sky-500 stroke-background" strokeWidth={1.5} />
+                )}
 
                 <text x={x} y={height - 22} className="fill-muted-foreground text-[8px] font-semibold" textAnchor="middle">
                   {r.gameLabel.length > 12 ? r.gameLabel.slice(0, 10) + ".." : r.gameLabel}
@@ -1161,7 +1200,7 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
                             <div className="flex flex-col md:flex-row gap-4 items-stretch justify-between">
                               {/* Left column: Trend Line chart */}
                               <div className="flex-1 min-w-0">
-                                <PlayerTrendChart gameStats={gameStats} />
+                                <PlayerTrendChart gameStats={gameStats} windowPoints={trendInfo.windowPoints} baseline10={trendInfo.baseline10} />
                               </div>
 
                               {/* Right column: Coaching notes */}
