@@ -1,0 +1,207 @@
+/**
+ * lib/utils/line-chemistry.ts
+ *
+ * For a chosen player, measures how the team performs on points where each
+ * line-mate is also on the field ("together") vs. points where the chosen
+ * player plays without that line-mate ("apart").
+ *
+ * Headline numbers are indexes "per 10 points" so they are comparable between
+ * pairs that have played different amounts together, and are shrunk toward 0
+ * when either the together or apart sample is small.
+ */
+
+import type { GameSheetPoint, GameSheetRow } from "@/types/types"
+import { getPointOutcome, type PointOutcome } from "@/lib/utils/point-outcome"
+
+/** "self" counts only the chosen player's actions; "line" counts everyone on the field. */
+export type ChemistryScope = "self" | "line"
+
+/** Shrinkage strength: a lift based on m points is scaled by m / (m + K). */
+export const SHRINKAGE_K = 10
+/** Indexes are expressed per this many points (roughly a game's worth). */
+export const INDEX_POINTS = 10
+
+export interface ChemistryBucket {
+  points: number
+  /** Goals + assists + D-blocks */
+  pos: number
+  /** Throwaways + drops */
+  neg: number
+  /** Scored points that started on offense, and how many we held */
+  offPoints: number
+  holds: number
+  /** Scored points that started on defense, and how many we broke */
+  defPoints: number
+  breaks: number
+  /** Scored points (offPoints + defPoints), wins among them, and wins expected from team season rates */
+  scored: number
+  wins: number
+  expectedWins: number
+}
+
+export interface LineMateChemistry {
+  playerId: string
+  together: ChemistryBucket
+  apart: ChemistryBucket
+}
+
+export interface LineChemistryResult {
+  total: ChemistryBucket
+  mates: LineMateChemistry[]
+}
+
+function emptyBucket(): ChemistryBucket {
+  return {
+    points: 0, pos: 0, neg: 0,
+    offPoints: 0, holds: 0, defPoints: 0, breaks: 0,
+    scored: 0, wins: 0, expectedWins: 0,
+  }
+}
+
+function subtract(a: ChemistryBucket, b: ChemistryBucket): ChemistryBucket {
+  return {
+    points: a.points - b.points,
+    pos: a.pos - b.pos,
+    neg: a.neg - b.neg,
+    offPoints: a.offPoints - b.offPoints,
+    holds: a.holds - b.holds,
+    defPoints: a.defPoints - b.defPoints,
+    breaks: a.breaks - b.breaks,
+    scored: a.scored - b.scored,
+    wins: a.wins - b.wins,
+    expectedWins: a.expectedWins - b.expectedWins,
+  }
+}
+
+function playerActions(pt: GameSheetPoint, pid: string): { pos: number; neg: number } {
+  const ps = pt.playerStats?.[pid]
+  const pos =
+    (pt.scorer === "us" && pt.goalScorerId === pid ? 1 : 0) +
+    (pt.assistPlayerId === pid ? 1 : 0) +
+    (ps?.dBlocks || 0)
+  const neg = (ps?.throwaways || 0) + (ps?.drops || 0)
+  return { pos, neg }
+}
+
+interface TeamRates {
+  hold: number
+  break: number
+}
+
+/** Team-wide hold% (offense starts) and break% (defense starts) across the given sheets */
+function computeTeamRates(sheets: GameSheetRow[]): TeamRates {
+  let off = 0, holds = 0, def = 0, breaks = 0
+  sheets.forEach((s) =>
+    s.sheet_data.points.forEach((_, idx) => {
+      const o = getPointOutcome(s.sheet_data, idx)
+      if (o === "hold" || o === "broken") { off++; if (o === "hold") holds++ }
+      else if (o === "break" || o === "theirHold") { def++; if (o === "break") breaks++ }
+    })
+  )
+  return { hold: off > 0 ? holds / off : 0, break: def > 0 ? breaks / def : 0 }
+}
+
+function addPoint(
+  bucket: ChemistryBucket,
+  actions: { pos: number; neg: number },
+  outcome: PointOutcome | null,
+  rates: TeamRates
+) {
+  bucket.points++
+  bucket.pos += actions.pos
+  bucket.neg += actions.neg
+  if (outcome === "hold" || outcome === "broken") {
+    bucket.offPoints++
+    bucket.scored++
+    bucket.expectedWins += rates.hold
+    if (outcome === "hold") { bucket.holds++; bucket.wins++ }
+  } else if (outcome === "break" || outcome === "theirHold") {
+    bucket.defPoints++
+    bucket.scored++
+    bucket.expectedWins += rates.break
+    if (outcome === "break") { bucket.breaks++; bucket.wins++ }
+  }
+}
+
+export function computeLineChemistry(
+  sheets: GameSheetRow[],
+  playerId: string,
+  scope: ChemistryScope
+): LineChemistryResult {
+  const rates = computeTeamRates(sheets)
+  const total = emptyBucket()
+  const togetherByMate = new Map<string, ChemistryBucket>()
+
+  sheets.forEach((sheet) => {
+    const data = sheet.sheet_data
+    data.points.forEach((pt, idx) => {
+      if (!pt.playerIds.includes(playerId)) return
+
+      const outcome = getPointOutcome(data, idx)
+      const actions =
+        scope === "self"
+          ? playerActions(pt, playerId)
+          : pt.playerIds.reduce(
+              (acc, pid) => {
+                const a = playerActions(pt, pid)
+                return { pos: acc.pos + a.pos, neg: acc.neg + a.neg }
+              },
+              { pos: 0, neg: 0 }
+            )
+
+      addPoint(total, actions, outcome, rates)
+
+      pt.playerIds.forEach((mateId) => {
+        if (mateId === playerId) return
+        let bucket = togetherByMate.get(mateId)
+        if (!bucket) {
+          bucket = emptyBucket()
+          togetherByMate.set(mateId, bucket)
+        }
+        addPoint(bucket, actions, outcome, rates)
+      })
+    })
+  })
+
+  const mates = Array.from(togetherByMate.entries()).map(([mateId, together]) => ({
+    playerId: mateId,
+    together,
+    apart: subtract(total, together),
+  }))
+
+  return { total, mates }
+}
+
+// ---------------------------------------------------------------------------
+// Index helpers
+// ---------------------------------------------------------------------------
+
+/** (good − bad) per INDEX_POINTS points, or null with no points */
+export function netPer10(b: ChemistryBucket): number | null {
+  return b.points > 0 ? ((b.pos - b.neg) / b.points) * INDEX_POINTS : null
+}
+
+/** Scored points won above what the team's season hold/break rates predict, per INDEX_POINTS scored points */
+export function outcomePer10(b: ChemistryBucket): number | null {
+  return b.scored > 0 ? ((b.wins - b.expectedWins) / b.scored) * INDEX_POINTS : null
+}
+
+/** Shrinks a lift toward 0 based on the smaller of the two samples */
+export function shrinkLift(lift: number | null, nTogether: number, nApart: number): number | null {
+  if (lift == null) return null
+  const m = Math.min(nTogether, nApart)
+  return lift * (m / (m + SHRINKAGE_K))
+}
+
+/** Together-minus-apart lift for a metric, shrunk for sample size. Null when either side has no data. */
+export function liftIndex(
+  metric: (b: ChemistryBucket) => number | null,
+  denom: (b: ChemistryBucket) => number,
+  together: ChemistryBucket,
+  apart: ChemistryBucket
+): number | null {
+  const t = metric(together)
+  const a = metric(apart)
+  if (t == null || a == null) return null
+  return shrinkLift(t - a, denom(together), denom(apart))
+}

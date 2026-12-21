@@ -10,6 +10,8 @@
 import React, { useMemo, useState } from "react"
 import type { GameSheetData, GameSheetPoint, GameSheetRow, RosterPlayer } from "@/types/types"
 import { compareSheetsChronologically } from "@/lib/sheet-order"
+import { getPointOutcome } from "@/lib/utils/point-outcome"
+import { LineChemistryPanel } from "@/components/LineChemistryPanel"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -109,33 +111,6 @@ function deriveGameStats(sheet: GameSheetRow): GameStats {
     theirBreaks,
     totalPoints: ourScore + theirScore,
   }
-}
-
-type PointOutcome = "hold" | "broken" | "break" | "theirHold"
-
-/**
- * Classifies a scored point by who started on offense and who scored.
- * Mirrors the hold/break logic in deriveGameStats. Returns null for unscored points.
- *  - hold:      we started on O and scored
- *  - broken:    we started on O and they scored
- *  - break:     we started on D and scored
- *  - theirHold: we started on D and they scored
- */
-function getPointOutcome(data: GameSheetData, idx: number): PointOutcome | null {
-  const pt = data.points[idx]
-  if (pt.scorer !== "us" && pt.scorer !== "them") return null
-
-  let expectedPoss: "offense" | "defense" = data.startingPossession || "offense"
-  if (idx > 0) {
-    const prev = data.points[idx - 1]
-    if (prev.scorer === "us") expectedPoss = "defense"
-    else if (prev.scorer === "them") expectedPoss = "offense"
-  }
-
-  if (pt.scorer === "us") {
-    return pt.isCleanHold || (expectedPoss === "offense" && !pt.isCleanBreak) ? "hold" : "break"
-  }
-  return expectedPoss === "defense" ? "theirHold" : "broken"
 }
 
 function aggregatePlayerStats(
@@ -1137,6 +1112,15 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
           </div>
         </div>
       )}
+
+          {/* Line chemistry */}
+          {playerStats.length > 0 && (
+            <LineChemistryPanel
+              sheets={includedSheets}
+              players={players}
+              playerIdsByPlayingTime={playerStats.map((p) => p.playerId)}
+            />
+          )}
         </>
       )}
     </div>

@@ -1,0 +1,289 @@
+"use client"
+
+/**
+ * components/LineChemistryPanel.tsx
+ *
+ * Pick a player and see how the team performs when each line-mate is on the
+ * field with them vs. when that line-mate is off. Read-only; uses the same
+ * finalized/filtered sheets as the rest of the season stats.
+ *
+ * Headline columns are "lift" indexes (together minus apart, per 10 points,
+ * shrunk toward 0 for small samples) so pairs that have played different
+ * amounts together are comparable.
+ */
+
+import React, { useMemo, useState } from "react"
+import type { GameSheetRow, RosterPlayer } from "@/types/types"
+import {
+  computeLineChemistry,
+  liftIndex,
+  netPer10,
+  outcomePer10,
+  INDEX_POINTS,
+  SHRINKAGE_K,
+  type ChemistryBucket,
+  type ChemistryScope,
+} from "@/lib/utils/line-chemistry"
+
+interface LineChemistryPanelProps {
+  sheets: GameSheetRow[]
+  players: RosterPlayer[]
+  /** Player ids ordered by points played; first is the default selection */
+  playerIdsByPlayingTime: string[]
+}
+
+type SortField = "points" | "netLift" | "outcomeLift" | "holdLift" | "breakLift"
+
+const pct = (num: number, den: number): number | null => (den > 0 ? (num / den) * 100 : null)
+const fmtPct = (v: number | null) => (v == null ? "—" : `${Math.round(v)}%`)
+const fmtSigned = (v: number | null, digits = 1) =>
+  v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(digits)}`
+const tone = (v: number | null) =>
+  v == null || Math.abs(v) < 0.05
+    ? "text-muted-foreground"
+    : v > 0
+    ? "text-emerald-600 dark:text-emerald-400"
+    : "text-rose-600 dark:text-rose-400"
+
+const holdRate = (b: ChemistryBucket) => pct(b.holds, b.offPoints)
+const breakRate = (b: ChemistryBucket) => pct(b.breaks, b.defPoints)
+
+/** Lift cell with the raw together/apart numbers underneath */
+function LiftCell({
+  lift,
+  digits = 1,
+  suffix = "",
+  detail,
+  title,
+}: {
+  lift: number | null
+  digits?: number
+  suffix?: string
+  detail: string
+  title: string
+}) {
+  return (
+    <td className="px-3 py-2 text-center tabular-nums" title={title}>
+      <div className={`font-semibold ${tone(lift)}`}>
+        {fmtSigned(lift, digits)}
+        {lift != null ? suffix : ""}
+      </div>
+      <div className="text-[10px] text-muted-foreground">{detail}</div>
+    </td>
+  )
+}
+
+export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: LineChemistryPanelProps) {
+  const [playerId, setPlayerId] = useState<string>(playerIdsByPlayingTime[0] ?? "")
+  const [scope, setScope] = useState<ChemistryScope>("line")
+  const [minPoints, setMinPoints] = useState<number>(5)
+  const [sortField, setSortField] = useState<SortField>("netLift")
+
+  // Names: current roster first, then fall back to names recorded on sheets
+  const names = useMemo(() => {
+    const m = new Map<string, string>()
+    sheets.forEach((s) =>
+      s.sheet_data.players.forEach((p) => {
+        if (p?.playerId) m.set(p.playerId, p.displayName)
+      })
+    )
+    players.forEach((p) => m.set(p.id, p.display_name))
+    return m
+  }, [sheets, players])
+
+  const selectedId = playerIdsByPlayingTime.includes(playerId)
+    ? playerId
+    : playerIdsByPlayingTime[0] ?? ""
+
+  const result = useMemo(
+    () => (selectedId ? computeLineChemistry(sheets, selectedId, scope) : null),
+    [sheets, selectedId, scope]
+  )
+
+  const rows = useMemo(() => {
+    if (!result) return []
+    return result.mates
+      .filter((m) => m.together.points >= minPoints)
+      .map((m) => ({
+        ...m,
+        netLift: liftIndex(netPer10, (b) => b.points, m.together, m.apart),
+        outcomeLift: liftIndex(outcomePer10, (b) => b.scored, m.together, m.apart),
+        // Hold/break lift is in percentage points
+        holdLift: liftIndex(holdRate, (b) => b.offPoints, m.together, m.apart),
+        breakLift: liftIndex(breakRate, (b) => b.defPoints, m.together, m.apart),
+      }))
+      .sort((a, b) => {
+        const val = (r: typeof a): number => {
+          switch (sortField) {
+            case "points": return r.together.points
+            case "netLift": return r.netLift ?? -Infinity
+            case "outcomeLift": return r.outcomeLift ?? -Infinity
+            case "holdLift": return r.holdLift ?? -Infinity
+            case "breakLift": return r.breakLift ?? -Infinity
+          }
+        }
+        const va = val(a)
+        const vb = val(b)
+        // Avoid -Infinity - -Infinity = NaN
+        const cmp = va === vb ? 0 : vb > va ? 1 : -1
+        return cmp || b.together.points - a.together.points
+      })
+  }, [result, minPoints, sortField])
+
+  if (playerIdsByPlayingTime.length === 0) return null
+
+  const columns: { key: SortField; label: string; title: string }[] = [
+    { key: "points", label: "Pts together", title: "Points both players were on the field (sample size)" },
+    {
+      key: "netLift",
+      label: `Net lift /${INDEX_POINTS}`,
+      title: `(Goals + assists + D-blocks − throwaways − drops) per ${INDEX_POINTS} points, together minus apart, shrunk for small samples`,
+    },
+    {
+      key: "outcomeLift",
+      label: `Wins above exp /${INDEX_POINTS}`,
+      title: `Scored points won above what the team's season Hold%/Break% predicts, per ${INDEX_POINTS} scored points, together minus apart, shrunk for small samples`,
+    },
+    { key: "holdLift", label: "Hold% lift", title: "Hold% together minus apart, in percentage points, shrunk for small samples" },
+    { key: "breakLift", label: "Break% lift", title: "Break% together minus apart, in percentage points, shrunk for small samples" },
+  ]
+
+  const baseline = result?.total
+
+  return (
+    <div className="rounded-xl border border-border overflow-hidden">
+      <div className="flex flex-col gap-2 px-4 py-2.5 bg-muted/60 border-b border-border">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <span className="font-semibold text-sm text-foreground">🤝 Line Chemistry</span>
+
+          <select
+            value={selectedId}
+            onChange={(e) => setPlayerId(e.target.value)}
+            className="rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            aria-label="Player"
+          >
+            {playerIdsByPlayingTime.map((id) => (
+              <option key={id} value={id}>
+                {names.get(id) ?? id}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1 bg-background/80 dark:bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
+            {(["line", "self"] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setScope(s)}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  scope === s
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+                title={
+                  s === "line"
+                    ? "Count G/A/D/turns from everyone on the field"
+                    : "Count only the selected player's own G/A/D/turns"
+                }
+              >
+                {s === "line" ? "Whole line" : "Player only"}
+              </button>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            Min pts
+            <input
+              type="number"
+              min={1}
+              value={minPoints}
+              onChange={(e) => setMinPoints(Math.max(1, Number(e.target.value) || 1))}
+              className="w-14 rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+            />
+          </label>
+        </div>
+
+        {baseline && baseline.points > 0 && (
+          <p className="text-[11px] text-muted-foreground">
+            {names.get(selectedId) ?? selectedId} played {baseline.points} pts · baseline net/{INDEX_POINTS}{" "}
+            <span className={`font-semibold ${tone(netPer10(baseline))}`}>{fmtSigned(netPer10(baseline))}</span> · Hold%{" "}
+            {fmtPct(holdRate(baseline))} · Break% {fmtPct(breakRate(baseline))}. Lifts compare each line-mate
+            together vs. apart, per {INDEX_POINTS} points, and are pulled toward 0 for small samples (strength{" "}
+            {SHRINKAGE_K}). Positive is good.
+          </p>
+        )}
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="px-4 py-4 text-xs text-muted-foreground">
+          No line-mates with at least {minPoints} points together. Lower the minimum to see more.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-border bg-muted/30 text-muted-foreground uppercase tracking-wide select-none">
+                <th className="px-3 py-2 text-left font-semibold">Line-mate</th>
+                {columns.map(({ key, label, title }) => (
+                  <th
+                    key={key}
+                    onClick={() => setSortField(key)}
+                    title={title}
+                    className={`px-3 py-2 text-center font-semibold cursor-pointer hover:bg-muted/60 transition-colors ${
+                      sortField === key ? "text-foreground font-bold bg-muted/40" : ""
+                    }`}
+                  >
+                    {label} {sortField === key ? "▼" : ""}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => {
+                const tNet = netPer10(r.together)
+                const aNet = netPer10(r.apart)
+                const tOut = outcomePer10(r.together)
+                const aOut = outcomePer10(r.apart)
+                return (
+                  <tr key={r.playerId} className={`border-b border-border/50 last:border-0 ${i % 2 ? "bg-muted/10" : ""}`}>
+                    <td className="px-3 py-2 font-medium text-foreground">{names.get(r.playerId) ?? r.playerId}</td>
+                    <td className="px-3 py-2 text-center tabular-nums font-bold text-foreground">
+                      {r.together.points}
+                      <div className="text-[10px] text-muted-foreground font-normal">{r.apart.points} apart</div>
+                    </td>
+                    <LiftCell
+                      lift={r.netLift}
+                      detail={`${fmtSigned(tNet)} vs ${fmtSigned(aNet)}`}
+                      title={`Net per ${INDEX_POINTS}: together ${fmtSigned(tNet)}, apart ${fmtSigned(aNet)}. Raw difference ${
+                        tNet != null && aNet != null ? fmtSigned(tNet - aNet) : "—"
+                      }; shown value is shrunk for sample size.`}
+                    />
+                    <LiftCell
+                      lift={r.outcomeLift}
+                      detail={`${fmtSigned(tOut)} vs ${fmtSigned(aOut)}`}
+                      title={`Wins above expected per ${INDEX_POINTS} scored points: together ${fmtSigned(tOut)} (${r.together.scored} scored), apart ${fmtSigned(aOut)} (${r.apart.scored} scored).`}
+                    />
+                    <LiftCell
+                      lift={r.holdLift}
+                      digits={0}
+                      suffix=" pp"
+                      detail={`${fmtPct(holdRate(r.together))} (${r.together.holds}/${r.together.offPoints}) vs ${fmtPct(holdRate(r.apart))}`}
+                      title={`Hold% together ${r.together.holds}/${r.together.offPoints}; apart ${r.apart.holds}/${r.apart.offPoints}`}
+                    />
+                    <LiftCell
+                      lift={r.breakLift}
+                      digits={0}
+                      suffix=" pp"
+                      detail={`${fmtPct(breakRate(r.together))} (${r.together.breaks}/${r.together.defPoints}) vs ${fmtPct(breakRate(r.apart))}`}
+                      title={`Break% together ${r.together.breaks}/${r.together.defPoints}; apart ${r.apart.breaks}/${r.apart.defPoints}`}
+                    />
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
