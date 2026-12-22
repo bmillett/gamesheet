@@ -66,6 +66,7 @@ export function RosterEditor({ teamId, initialPlayers }: RosterEditorProps) {
       position: "",
       gender: "",
       is_active: true,
+      exclude_from_stats: false,
       sort_order: players.length,
     }
     setPlayers((prev) => [...prev, newPlayer])
@@ -83,6 +84,15 @@ export function RosterEditor({ teamId, initialPlayers }: RosterEditorProps) {
 
   function toggleActive(player: RosterPlayer) {
     const updated = { ...player, is_active: !player.is_active }
+    startTransition(async () => {
+      const res = await upsertRosterPlayerAction({ ...updated, team_id: teamId })
+      if ("error" in res) { setSaveError(res.error); return }
+      setPlayers((prev) => prev.map((p) => (p.id === player.id ? res.player : p)))
+    })
+  }
+
+  function toggleExcludeFromStats(player: RosterPlayer) {
+    const updated = { ...player, exclude_from_stats: !player.exclude_from_stats }
     startTransition(async () => {
       const res = await upsertRosterPlayerAction({ ...updated, team_id: teamId })
       if ("error" in res) { setSaveError(res.error); return }
@@ -119,7 +129,7 @@ export function RosterEditor({ teamId, initialPlayers }: RosterEditorProps) {
       const rawGender = (parts[3] ?? "").toUpperCase()
       const gender = rawGender === "FMP" || rawGender === "MMP" ? rawGender : ""
       if (!name) { setCsvError(`Missing name in: "${line}"`); return }
-      parsed.push({ display_name: name, jersey_number: isNaN(jersey) ? null : jersey, position: pos, gender, is_active: true, sort_order: players.length + parsed.length })
+      parsed.push({ display_name: name, jersey_number: isNaN(jersey) ? null : jersey, position: pos, gender, is_active: true, exclude_from_stats: false, sort_order: players.length + parsed.length })
     }
     startTransition(async () => {
       const added: RosterPlayer[] = []
@@ -154,6 +164,7 @@ export function RosterEditor({ teamId, initialPlayers }: RosterEditorProps) {
               <th className="p-2.5 w-20 text-center">Gender</th>
               <th className="p-2.5 w-24">Position</th>
               <th className="p-2.5 w-16 text-center">Active</th>
+              <th className="p-2.5 w-24 text-center" title="Excluded players are hidden by default on the stats page (e.g. subs)">Stats</th>
               <th className="p-2.5 w-20 text-center">Order</th>
               <th className="p-2.5 w-16 text-center">Delete</th>
             </tr>
@@ -229,6 +240,16 @@ export function RosterEditor({ teamId, initialPlayers }: RosterEditorProps) {
                   <td className="p-2 text-center">
                     <button onClick={() => toggleActive(player)} className={`text-xs px-2 py-0.5 rounded font-semibold border ${player.is_active ? "bg-green-500/10 border-green-400 text-green-700" : "bg-muted border-border text-muted-foreground"}`}>
                       {player.is_active ? "Yes" : "No"}
+                    </button>
+                  </td>
+                  <td className="p-2 text-center">
+                    <button
+                      onClick={() => toggleExcludeFromStats(player)}
+                      disabled={isPending}
+                      title="Excluded players are hidden by default on the stats page; you can still show them there"
+                      className={`text-xs px-2 py-0.5 rounded font-semibold border disabled:opacity-50 ${player.exclude_from_stats ? "bg-amber-500/10 border-amber-400 text-amber-700" : "bg-green-500/10 border-green-400 text-green-700"}`}
+                    >
+                      {player.exclude_from_stats ? "Excluded" : "Tracked"}
                     </button>
                   </td>
                   <td className="p-2">

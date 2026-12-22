@@ -26,6 +26,8 @@ export interface RosterPlayer {
   position: string
   gender: string          // "FMP" | "MMP" | ""
   is_active: boolean
+  /** Hidden by default on the stats page (e.g. subs); can still be shown there */
+  exclude_from_stats: boolean
   sort_order: number
 }
 

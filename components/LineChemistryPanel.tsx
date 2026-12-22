@@ -119,10 +119,14 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
     ? playerId
     : playerIdsByPlayingTime[0] ?? ""
 
-  const result = useMemo(
-    () => (selectedId ? computeLineChemistry(sheets, selectedId, scope) : null),
-    [sheets, selectedId, scope]
-  )
+  // Only players in playerIdsByPlayingTime are shown, so hidden players are skipped as line-mates too
+  const visibleIds = useMemo(() => new Set(playerIdsByPlayingTime), [playerIdsByPlayingTime])
+
+  const result = useMemo(() => {
+    if (!selectedId) return null
+    const r = computeLineChemistry(sheets, selectedId, scope)
+    return { ...r, mates: r.mates.filter((m) => visibleIds.has(m.playerId)) }
+  }, [sheets, selectedId, scope, visibleIds])
 
   const rows = useMemo(() => {
     if (!result) return []

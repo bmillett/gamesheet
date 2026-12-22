@@ -675,9 +675,39 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
     return includedSheets.map(deriveGameStats)
   }, [includedSheets])
 
-  const playerStats = useMemo(() => {
+  // Everyone with points in the included games, before the player filter
+  const allPlayerStats = useMemo(() => {
     return aggregatePlayerStats(includedSheets, players)
   }, [includedSheets, players])
+
+  // Player filter. Defaults: roster players tagged "exclude from stats" and players no longer
+  // on the roster are hidden. Overrides (playerId -> hidden) are session-only and reset on reload.
+  const [playerHiddenOverrides, setPlayerHiddenOverrides] = useState<Record<string, boolean>>({})
+  const [showPlayerFilter, setShowPlayerFilter] = useState<boolean>(false)
+
+  const defaultHiddenPlayerIds = useMemo(() => {
+    const rosterById = new Map(players.map((p) => [p.id, p]))
+    const hidden = new Set<string>()
+    allPlayerStats.forEach((ps) => {
+      const rp = rosterById.get(ps.playerId)
+      if (!rp || rp.exclude_from_stats) hidden.add(ps.playerId)
+    })
+    return hidden
+  }, [allPlayerStats, players])
+
+  const isPlayerHidden = (playerId: string) =>
+    playerHiddenOverrides[playerId] ?? defaultHiddenPlayerIds.has(playerId)
+
+  const playerStats = useMemo(
+    () => allPlayerStats.filter((ps) => !(playerHiddenOverrides[ps.playerId] ?? defaultHiddenPlayerIds.has(ps.playerId))),
+    [allPlayerStats, playerHiddenOverrides, defaultHiddenPlayerIds]
+  )
+  const hiddenPlayerCount = allPlayerStats.length - playerStats.length
+  const visiblePlayerIds = useMemo(() => playerStats.map((p) => p.playerId), [playerStats])
+
+  const togglePlayerHidden = (playerId: string) => {
+    setPlayerHiddenOverrides((prev) => ({ ...prev, [playerId]: !isPlayerHidden(playerId) }))
+  }
 
   const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null)
   const [statMode, setStatMode] = useState<StatDisplayMode>("totals")
@@ -856,21 +886,101 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
               setEndDate("")
               setSelectedTournament("all")
               setExcludedSheetIds({})
+              setPlayerHiddenOverrides({})
             }}
             className="text-xs font-bold text-muted-foreground hover:text-foreground hover:underline transition-all"
           >
             Reset All Filters
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowGameFilter((v) => !v)}
-            className="px-4 py-2 text-xs font-semibold rounded-lg border border-border bg-card hover:bg-accent text-foreground transition-all flex items-center gap-2 shadow-xs"
-          >
-            <span>📋 Game Selection ({selectedVisibleCount}/{visibleCheckboxSheets.length})</span>
-            <span className="text-[10px]">{showGameFilter ? "▲" : "▼"}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPlayerFilter((v) => !v)}
+              className="px-4 py-2 text-xs font-semibold rounded-lg border border-border bg-card hover:bg-accent text-foreground transition-all flex items-center gap-2 shadow-xs"
+            >
+              <span>👥 Players ({allPlayerStats.length - hiddenPlayerCount}/{allPlayerStats.length})</span>
+              <span className="text-[10px]">{showPlayerFilter ? "▲" : "▼"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGameFilter((v) => !v)}
+              className="px-4 py-2 text-xs font-semibold rounded-lg border border-border bg-card hover:bg-accent text-foreground transition-all flex items-center gap-2 shadow-xs"
+            >
+              <span>📋 Game Selection ({selectedVisibleCount}/{visibleCheckboxSheets.length})</span>
+              <span className="text-[10px]">{showGameFilter ? "▲" : "▼"}</span>
+            </button>
+          </div>
         </div>
+
+        {hiddenPlayerCount > 0 && (
+          <p className="text-[11px] text-muted-foreground">
+            {hiddenPlayerCount} {hiddenPlayerCount === 1 ? "player is" : "players are"} hidden from the player stats, leaderboards and chemistry
+            (excluded on the roster or no longer on it). Team stats still include them. Open <strong>Players</strong> to show them.
+          </p>
+        )}
+
+        {/* Expandable player selection checklist */}
+        {showPlayerFilter && allPlayerStats.length > 0 && (
+          <div className="pt-3 border-t border-border/50 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                Select players to include:
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPlayerHiddenOverrides(Object.fromEntries(allPlayerStats.map((ps) => [ps.playerId, false])))}
+                  className="text-xs font-semibold text-primary hover:underline"
+                >
+                  Show All
+                </button>
+                <span className="text-muted-foreground/30 text-xs">|</span>
+                <button
+                  type="button"
+                  onClick={() => setPlayerHiddenOverrides({})}
+                  className="text-xs font-semibold text-primary hover:underline"
+                >
+                  Reset to Defaults
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-[180px] overflow-y-auto pr-1">
+              {[...allPlayerStats]
+                .sort((a, b) => a.displayName.localeCompare(b.displayName))
+                .map((ps) => {
+                  const onRoster = players.some((p) => p.id === ps.playerId)
+                  const tag = !onRoster
+                    ? "Not on roster"
+                    : defaultHiddenPlayerIds.has(ps.playerId)
+                    ? "Excluded on roster"
+                    : ""
+                  return (
+                    <label
+                      key={ps.playerId}
+                      className="flex items-center gap-2.5 p-2 rounded-lg border border-border/60 hover:bg-accent/40 cursor-pointer select-none transition-all text-xs text-foreground"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!isPlayerHidden(ps.playerId)}
+                        onChange={() => togglePlayerHidden(ps.playerId)}
+                        className="rounded border-border text-primary focus:ring-primary/40 focus:ring-2 w-4 h-4 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold truncate">
+                          {ps.jerseyNumber != null ? `#${ps.jerseyNumber} ` : ""}{ps.displayName}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground truncate font-medium">
+                          {ps.pointsPlayed} pts{tag ? ` · ${tag}` : ""}
+                        </p>
+                      </div>
+                    </label>
+                  )
+                })}
+            </div>
+          </div>
+        )}
 
         {/* Expandable game selection checklist */}
         {showGameFilter && visibleCheckboxSheets.length > 0 && (
@@ -1237,7 +1347,7 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
             <LineChemistryPanel
               sheets={includedSheets}
               players={players}
-              playerIdsByPlayingTime={playerStats.map((p) => p.playerId)}
+              playerIdsByPlayingTime={visiblePlayerIds}
             />
           )}
         </>
