@@ -95,7 +95,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
   const [minPoints, setMinPoints] = useState<number>(5)
   const [sortField, setSortField] = useState<SortField>("netLift")
   const [smoothingChoice, setSmoothingChoice] = useState<SmoothingChoice>("auto")
-  const [view, setView] = useState<"table" | "map" | "matrix">("table")
+  const [view, setView] = useState<"table" | "map" | "matrix">("matrix")
   const [metric, setMetric] = useState<ChemistryMetric>("net")
 
   // Auto picks a level from the number of included games
@@ -209,9 +209,9 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
 
           <div className="flex items-center gap-1 bg-background/80 dark:bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
             {([
-              ["table", "Table"],
-              ["map", "Proximity map"],
               ["matrix", "Pair matrix"],
+              ["map", "Proximity map"],
+              ["table", "Table"],
             ] as const).map(([v, label]) => (
               <button
                 key={v}
