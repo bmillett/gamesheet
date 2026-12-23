@@ -11,8 +11,15 @@
  * 10 points / percentage points, smoothed), so numbers agree across views.
  */
 
-import React, { useMemo } from "react"
-import { CHEMISTRY_METRICS, type ChemistryMetric, type PairScore } from "@/lib/utils/line-chemistry"
+import React, { useMemo, useState } from "react"
+import {
+  CHEMISTRY_METRICS,
+  SCOPE_AGREEMENT,
+  scopeAgreement,
+  type ChemistryMetric,
+  type PairScore,
+  type ScopedPairScore,
+} from "@/lib/utils/line-chemistry"
 
 const fmtSigned = (v: number | null, digits: number, unit = "") =>
   v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(digits)}${unit}`
@@ -174,15 +181,42 @@ export function ProximityMap({ selectedName, mates, metric }: ProximityMapProps)
 interface PairMatrixProps {
   playerIds: string[]
   names: Map<string, string>
-  scores: Map<string, Map<string, PairScore>>
+  scores: Map<string, Map<string, ScopedPairScore>>
   metric: ChemistryMetric
   minPoints: number
   selectedId: string
   onSelect: (id: string) => void
+  /** Which scope the cell numbers show, e.g. "Player only" or "Blend (50% whole line)" */
+  scopeLabel: string
 }
 
-export function PairMatrix({ playerIds, names, scores, metric, minPoints, selectedId, onSelect }: PairMatrixProps) {
+export function PairMatrix({
+  playerIds,
+  names,
+  scores,
+  metric,
+  minPoints,
+  selectedId,
+  onSelect,
+  scopeLabel,
+}: PairMatrixProps) {
   const cfg = CHEMISTRY_METRICS[metric]
+  // Tapping a cell shows both scopes underneath (hover titles do not work on touch screens)
+  const [inspected, setInspected] = useState<{ a: string; b: string } | null>(null)
+  const nameOf = (id: string) => names.get(id) ?? id
+
+  const detailText = (a: string, b: string): string => {
+    const s = scores.get(a)?.get(b)
+    if (!s) return `${nameOf(a)} + ${nameOf(b)}: no data`
+    const agree = scopeAgreement(s.self, s.line)
+    const enough = s.lift != null && s.together >= minPoints
+    return (
+      `${nameOf(a)} + ${nameOf(b)}: shown ${fmtSigned(s.lift, cfg.digits, cfg.unit)} (${scopeLabel}). ` +
+      `Player only ${fmtSigned(s.self, cfg.digits, cfg.unit)}, whole line ${fmtSigned(s.line, cfg.digits, cfg.unit)}` +
+      `${agree ? ` — ${SCOPE_AGREEMENT[agree].label}: ${SCOPE_AGREEMENT[agree].title}` : ""}. ` +
+      `${s.together} pts together${enough ? "" : ` (below ${minPoints} minimum, not counted)`}.`
+    )
+  }
 
   const maxAbs = useMemo(() => {
     let max = 0.0001
@@ -194,7 +228,7 @@ export function PairMatrix({ playerIds, names, scores, metric, minPoints, select
     return max
   }, [scores, minPoints])
 
-  const cellStyle = (s: PairScore | undefined): React.CSSProperties => {
+  const cellStyle = (s: ScopedPairScore | undefined): React.CSSProperties => {
     if (!s || s.lift == null || s.together < minPoints) return {}
     const strength = 0.12 + 0.6 * (Math.abs(s.lift) / maxAbs)
     const alpha = strength * sampleOpacity(s.together)
@@ -251,11 +285,12 @@ export function PairMatrix({ playerIds, names, scores, metric, minPoints, select
                     <td
                       key={colId}
                       style={cellStyle(s)}
-                      title={`${names.get(rowId) ?? rowId} + ${names.get(colId) ?? colId}: ${
-                        s?.lift != null ? `${cfg.label} ${fmtSigned(s.lift, cfg.digits, cfg.unit)}` : "no comparison data"
-                      }; ${s?.together ?? 0} pts together${enough ? "" : ` (below ${minPoints} minimum)`}`}
-                      className={`w-9 h-7 text-center tabular-nums rounded-sm ${
+                      title={detailText(rowId, colId)}
+                      onClick={() => setInspected({ a: rowId, b: colId })}
+                      className={`w-9 h-7 text-center tabular-nums rounded-sm cursor-pointer ${
                         enough ? "text-foreground font-semibold" : "text-muted-foreground/40 bg-muted/10"
+                      } ${
+                        inspected && inspected.a === rowId && inspected.b === colId ? "ring-2 ring-primary" : ""
                       }`}
                     >
                       {enough ? fmtSigned(s!.lift, cfg.digits) : "·"}
@@ -267,10 +302,15 @@ export function PairMatrix({ playerIds, names, scores, metric, minPoints, select
           </tbody>
         </table>
       </div>
-      <p className="px-2 mt-2 text-[11px] text-muted-foreground">
-        {cfg.label} for each pair (both players' views averaged). Green is better together, red is worse; faint
-        cells are small samples; “·” means fewer than {minPoints} points together or no comparison data. Click a name
-        to select that player in the map and table.
+      <p className="px-2 mt-2 text-[11px] min-h-8 text-foreground">
+        {inspected
+          ? detailText(inspected.a, inspected.b)
+          : "Tap or hover a cell to compare Player only vs Whole line for that pair."}
+      </p>
+      <p className="px-2 mt-1 text-[11px] text-muted-foreground">
+        {cfg.label} for each pair (both players' views averaged), using {scopeLabel}. Green is better together, red is
+        worse; faint cells are small samples; “·” means fewer than {minPoints} points together or no comparison data.
+        Click a name to select that player in the map and table.
       </p>
     </div>
   )

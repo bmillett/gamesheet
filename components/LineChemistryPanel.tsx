@@ -18,9 +18,12 @@ import { PairMatrix, ProximityMap, type ProximityMate } from "@/components/Chemi
 import { LineSuggestions } from "@/components/LineSuggestions"
 import {
   CHEMISTRY_METRICS,
+  SCOPE_AGREEMENT,
   computeLineChemistry,
-  computePairScores,
+  computeScopedPairScores,
+  scopeAgreement,
   type ChemistryMetric,
+  type ScopeChoice,
   liftIndex,
   netPer10,
   outcomePer10,
@@ -94,7 +97,9 @@ function LiftCell({
 
 export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsByPlayingTime }: LineChemistryPanelProps) {
   const [playerId, setPlayerId] = useState<string>(playerIdsByPlayingTime[0] ?? "")
-  const [scope, setScope] = useState<ChemistryScope>("line")
+  const [scope, setScope] = useState<ScopeChoice>("line")
+  /** Share of whole-line in the Blend scope (0 = player only, 1 = whole line) */
+  const [lineWeight, setLineWeight] = useState<number>(0.5)
   const [minPoints, setMinPoints] = useState<number>(5)
   const [sortField, setSortField] = useState<SortField>("netLift")
   const [smoothingChoice, setSmoothingChoice] = useState<SmoothingChoice>("auto")
@@ -105,6 +110,17 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
   const suggested = suggestSmoothing(sheets.length)
   const smoothing: SmoothingLevel = smoothingChoice === "auto" ? suggested : smoothingChoice
   const mult = SMOOTHING_MULTIPLIER[smoothing]
+
+  // Blend is only defined for pair scores (matrix and suggestions); other views fall back to Player only
+  const blendAllowed = view === "matrix" || view === "suggest"
+  const viewScope: ScopeChoice = scope === "blend" && !blendAllowed ? "self" : scope
+  const baseScope: ChemistryScope = viewScope === "blend" ? "self" : viewScope
+  const scopeLabel =
+    viewScope === "self"
+      ? "Player only"
+      : viewScope === "line"
+      ? "Whole line"
+      : `Blend (${Math.round(lineWeight * 100)}% whole line)`
 
   // Names: current roster first, then fall back to names recorded on sheets
   const names = useMemo(() => {
@@ -127,14 +143,29 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
 
   const result = useMemo(() => {
     if (!selectedId) return null
-    const r = computeLineChemistry(sheets, selectedId, scope)
+    const r = computeLineChemistry(sheets, selectedId, baseScope)
     return { ...r, mates: r.mates.filter((m) => visibleIds.has(m.playerId)) }
-  }, [sheets, selectedId, scope, visibleIds])
+  }, [sheets, selectedId, baseScope, visibleIds])
+
+  // Table view also shows both scopes side by side
+  const bothScopes = useMemo(() => {
+    if (view !== "table" || !selectedId) return null
+    const byMate = (s: ChemistryScope) =>
+      new Map(computeLineChemistry(sheets, selectedId, s).mates.map((m) => [m.playerId, m]))
+    return { self: byMate("self"), line: byMate("line") }
+  }, [view, sheets, selectedId])
 
   const rows = useMemo(() => {
     if (!result) return []
     return result.mates
       .filter((m) => m.together.points >= minPoints)
+      .map((m) => {
+        const netIn = (mate: { together: ChemistryBucket; apart: ChemistryBucket } | undefined) =>
+          mate ? liftIndex(netPer10, (b) => b.points, mate.together, mate.apart, SHRINKAGE_K.net * mult) : null
+        const netSelf = netIn(bothScopes?.self.get(m.playerId))
+        const netLine = netIn(bothScopes?.line.get(m.playerId))
+        return { ...m, netSelf, netLine, agreement: scopeAgreement(netSelf, netLine) }
+      })
       .map((m) => ({
         ...m,
         netLift: liftIndex(netPer10, (b) => b.points, m.together, m.apart, SHRINKAGE_K.net * mult),
@@ -159,7 +190,7 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
         const cmp = va === vb ? 0 : vb > va ? 1 : -1
         return cmp || b.together.points - a.together.points
       })
-  }, [result, minPoints, sortField, mult])
+  }, [result, minPoints, sortField, mult, bothScopes])
 
   const mapMates = useMemo<ProximityMate[]>(() => {
     if (!result || view !== "map") return []
@@ -179,9 +210,9 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
   const pairScores = useMemo(
     () =>
       view === "matrix"
-        ? computePairScores(sheets, playerIdsByPlayingTime, scope, metric, mult)
+        ? computeScopedPairScores(sheets, playerIdsByPlayingTime, viewScope, metric, mult, lineWeight)
         : null,
-    [view, sheets, playerIdsByPlayingTime, scope, metric, mult]
+    [view, sheets, playerIdsByPlayingTime, viewScope, metric, mult, lineWeight]
   )
 
   if (playerIdsByPlayingTime.length === 0) return null
@@ -264,28 +295,46 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
           </select>
           )}
 
-          {view !== "suggest" && (
           <div className="flex items-center gap-1 bg-background/80 dark:bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
-            {(["line", "self"] as const).map((s) => (
+            {(blendAllowed ? (["self", "blend", "line"] as const) : (["self", "line"] as const)).map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => setScope(s)}
                 className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                  scope === s
+                  viewScope === s
                     ? "bg-primary text-primary-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
                 title={
                   s === "line"
-                    ? "Count G/A/D/turns from everyone on the field"
-                    : "Count only the selected player's own G/A/D/turns"
+                    ? "Count G/A/D/turns from everyone on the field: does the line do better with this pairing? Includes a strong player's own production."
+                    : s === "self"
+                    ? "Count only the selected player's own G/A/D/turns: do the players themselves play better together?"
+                    : "Average of Player only and Whole line, with Whole line rescaled to the same size so neither dominates"
                 }
               >
-                {s === "line" ? "Whole line" : "Player only"}
+                {s === "line" ? "Whole line" : s === "self" ? "Player only" : "Blend"}
               </button>
             ))}
           </div>
+
+          {blendAllowed && viewScope === "blend" && (
+            <label
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              title="How much of the Blend comes from the whole-line number (the rest is Player only)"
+            >
+              Whole-line share
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={10}
+                value={Math.round(lineWeight * 100)}
+                onChange={(e) => setLineWeight(Number(e.target.value) / 100)}
+              />
+              <span className="tabular-nums w-8">{Math.round(lineWeight * 100)}%</span>
+            </label>
           )}
 
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -344,6 +393,9 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
           minPoints={minPoints}
           smoothingMultiplier={mult}
           smoothingLabel={SMOOTHING_LABELS[smoothing]}
+          scope={viewScope}
+          scopeLabel={scopeLabel}
+          lineWeight={lineWeight}
         />
       ) : view === "map" ? (
         <ProximityMap selectedName={names.get(selectedId) ?? selectedId} mates={mapMates} metric={metric} />
@@ -357,6 +409,7 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
             minPoints={minPoints}
             selectedId={selectedId}
             onSelect={setPlayerId}
+            scopeLabel={scopeLabel}
           />
         )
       ) : rows.length === 0 ? (
@@ -381,6 +434,24 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
                     {label} {sortField === key ? "▼" : ""}
                   </th>
                 ))}
+                <th
+                  className="px-3 py-2 text-center font-semibold"
+                  title="Net lift counting only the selected player's own actions"
+                >
+                  Net: player only
+                </th>
+                <th
+                  className="px-3 py-2 text-center font-semibold"
+                  title="Net lift counting everyone on the field (larger scale than player only)"
+                >
+                  Net: whole line
+                </th>
+                <th
+                  className="px-3 py-2 text-center font-semibold"
+                  title="Whether the two scopes agree. Hover a tag for what it means."
+                >
+                  Scopes
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -422,6 +493,26 @@ export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsB
                       detail={`${fmtPct(breakRate(r.together))} (${r.together.breaks}/${r.together.defPoints}) vs ${fmtPct(breakRate(r.apart))}`}
                       title={`Break% together ${r.together.breaks}/${r.together.defPoints}; apart ${r.apart.breaks}/${r.apart.defPoints}`}
                     />
+                    <LiftCell lift={r.netSelf} detail="player only" title="Net lift, selected player's own actions only" />
+                    <LiftCell lift={r.netLine} detail="whole line" title="Net lift, everyone on the field" />
+                    <td className="px-3 py-2 text-center text-[10px]">
+                      {r.agreement ? (
+                        <span
+                          title={SCOPE_AGREEMENT[r.agreement].title}
+                          className={`rounded-full px-2 py-0.5 font-medium ${
+                            r.agreement === "both-pos"
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : r.agreement === "both-neg"
+                              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                              : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {SCOPE_AGREEMENT[r.agreement].label}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                   </tr>
                 )
               })}

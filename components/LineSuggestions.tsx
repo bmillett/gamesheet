@@ -5,8 +5,8 @@
  *
  * "Suggest lines" view of the line chemistry panel. Recommendations only: it
  * never writes to a sheet. Results come from the pure solver in
- * lib/utils/line-optimizer.ts, using "Player only" scope, and the smoothing and
- * min-points settings of the panel. Computation runs on the Generate button.
+ * lib/utils/line-optimizer.ts, using the scope, smoothing and min-points
+ * settings of the panel. Computation runs on the Generate button.
  */
 
 import React, { useMemo, useState } from "react"
@@ -14,8 +14,9 @@ import type { GameSheetRow, RosterPlayer } from "@/types/types"
 import {
   CHEMISTRY_METRICS,
   computeIndividualScores,
-  computePairScores,
+  computeScopedPairScores,
   type IndividualMetric,
+  type ScopeChoice,
 } from "@/lib/utils/line-chemistry"
 import { getTeamConfig } from "@/lib/utils/team-config"
 import {
@@ -39,6 +40,11 @@ interface LineSuggestionsProps {
   minPoints: number
   smoothingMultiplier: number
   smoothingLabel: string
+  /** Pair-chemistry scope shared with the matrix: player only, whole line or a blend */
+  scope: ScopeChoice
+  scopeLabel: string
+  /** Share (0-1) of the whole-line lift in a blend */
+  lineWeight: number
 }
 
 type Mode = "lines" | "hold" | "break"
@@ -77,6 +83,9 @@ export function LineSuggestions({
   minPoints,
   smoothingMultiplier,
   smoothingLabel,
+  scope,
+  scopeLabel,
+  lineWeight,
 }: LineSuggestionsProps) {
   const config = getTeamConfig(playersPerSide)
   const layouts = config.dividerPresets.filter((l) => l.dividers.length > 0)
@@ -88,6 +97,7 @@ export function LineSuggestions({
   const [poolSize, setPoolSize] = useState(9)
   const [pins, setPins] = useState<Record<string, number>>({})
   const [together, setTogether] = useState<string[][]>([])
+  const [apart, setApart] = useState<string[][]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [weights, setWeights] = useState<Weights>(DEFAULT_WEIGHTS)
   const [groups, setGroups] = useState<CoreGroup[] | null>(null)
@@ -131,6 +141,7 @@ export function LineSuggestions({
       ? Object.fromEntries(Object.entries(pins).filter(([, v]) => v >= 0).map(([id]) => [id, 0]))
       : pins,
     together,
+    apart,
   }
 
   const inputKey = JSON.stringify({
@@ -140,13 +151,15 @@ export function LineSuggestions({
     weights: effectiveWeights,
     minPoints,
     smoothingMultiplier,
+    scope,
+    lineWeight: scope === "blend" ? lineWeight : null,
     games: sheets.length,
   })
   const stale = generated !== null && generated.key !== inputKey
 
   const buildModel = (): ScoreModel => {
     const ids = candidates.map((p) => p.id)
-    const pair = computePairScores(sheets, ids, "self", metric, smoothingMultiplier)
+    const pair = computeScopedPairScores(sheets, ids, scope, metric, smoothingMultiplier, lineWeight)
     const ind = computeIndividualScores(sheets, ids, metric, smoothingMultiplier)
     return {
       individual: new Map(Array.from(ind.entries()).map(([id, v]) => [id, v.score])),
@@ -194,6 +207,12 @@ export function LineSuggestions({
     setSelected(new Set())
   }
 
+  const keepApart = (ids: string[]) => {
+    if (ids.length < 2) return
+    setApart((prev) => [...prev, ids])
+    setSelected(new Set())
+  }
+
   const nameOf = (id: string) => names.get(id) ?? id
   const genderTag = (id: string) => {
     const g = genders.get(id)
@@ -208,9 +227,34 @@ export function LineSuggestions({
       <div className="space-y-2">
         <p className="text-[11px] text-muted-foreground">
           Suggestions from your past games, not an optimum: lines in the data reflect earlier coaching choices
-          (O vs D roles, matchups, fatigue). Uses <span className="font-semibold">Player only</span> scope with the
-          smoothing ({smoothingLabel}) and min points ({minPoints}) set above. Nothing is saved to any sheet.
+          (O vs D roles, matchups, fatigue). Pair chemistry uses <span className="font-semibold">{scopeLabel}</span> scope
+          with the smoothing ({smoothingLabel}) and min points ({minPoints}) set above. Nothing is saved to any sheet.
         </p>
+        <details className="text-[11px]">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+            What do Player only, Whole line and Blend mean here?
+          </summary>
+          <div className="mt-1 space-y-1 text-muted-foreground">
+            <p>
+              <span className="font-semibold">Player only</span>: a pair&apos;s chemistry is how each of the two does
+              when they are on the field together versus apart. It isolates the pair from everyone else.
+            </p>
+            <p>
+              <span className="font-semibold">Whole line</span>: chemistry is how the team does while both are on the
+              field together. It picks up the effect of the whole line, but also rewards pairs that simply shared the
+              field with strong players. Its numbers run about 3 times larger than Player only.
+            </p>
+            <p>
+              <span className="font-semibold">Blend</span>: an adjustable average of the two (set the whole-line share
+              above). Whole-line lifts are first rescaled to Player only units, so neither scope dominates just because
+              its numbers are bigger.
+            </p>
+            <p>
+              Scope changes only the pair term. The individual term always uses each player&apos;s own net per 10 points
+              (the leaderboard +/-), so strong players are credited the same way whichever scope you pick.
+            </p>
+          </div>
+        </details>
         {playersPerSide === 7 && (
           <p className="text-[11px] text-amber-600 dark:text-amber-400">
             7v7 generation is a first version. A {lineWord.toLowerCase()} is a group you rotate from (7 play at a
@@ -364,10 +408,30 @@ export function LineSuggestions({
           >
             Lock selected together ({selected.size})
           </button>
+          <button
+            type="button"
+            disabled={selected.size < 2}
+            onClick={() => keepApart(Array.from(selected))}
+            className="rounded-lg border border-border bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-muted/60 disabled:opacity-40"
+            title="No two of the selected players will be placed on the same line"
+          >
+            Keep selected apart ({selected.size})
+          </button>
           <span className="text-[11px] text-muted-foreground">
             Core groups are small sets with obvious chemistry. Lock them and the rest is filled in around them.
           </span>
         </div>
+        <details className="text-[11px]">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+            What does Keep apart do?
+          </summary>
+          <p className="mt-1 text-muted-foreground">
+            Select two or more players and press Keep selected apart: no two of them will share a {lineWord.toLowerCase()}.
+            Use it to spread your strongest players across lines (for example one star per line). It cannot be combined
+            with locking the same players together or pinning them to the same {lineWord.toLowerCase()}; the
+            suggestions will show an error if the rules conflict.
+          </p>
+        </details>
 
         {groups && (
           <div className="rounded-lg border border-border divide-y divide-border/50">
@@ -416,11 +480,43 @@ export function LineSuggestions({
             ))}
           </div>
         )}
+
+        {apart.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {apart.map((g, i) => (
+              <span
+                key={i}
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[11px] text-foreground"
+              >
+                ↔ Apart: {g.map(nameOf).join(" / ")}
+                <button
+                  type="button"
+                  onClick={() => setApart((prev) => prev.filter((x) => x !== g))}
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label="Remove keep-apart rule"
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Weights */}
       <details className="text-xs">
         <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Advanced weights</summary>
+        <details className="mt-2 text-[11px]">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">How do the weights work?</summary>
+          <p className="mt-1 text-muted-foreground">
+            Each line scores <span className="font-semibold">Individual × avg player quality + Pair chemistry × avg pair lift</span>.
+            A set of lines scores the average of its lines minus <span className="font-semibold">Balance × (best line − worst line)</span>.{" "}
+            Raise Individual to favor strong players, Pair chemistry to trust shared-point data more, and Balance to even out the lines
+            (0 = maximise total only). With a full roster Individual only affects balance, since everyone is placed either way.
+            Balance defaults to 1 and does not apply to hold and break lines.
+          </p>
+        </details>
+
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
           {(
             [

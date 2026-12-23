@@ -385,3 +385,97 @@ export function computeIndividualScores(
   })
   return out
 }
+
+// ---------------------------------------------------------------------------
+// Scope comparison and blending (pair matrix and line suggestions)
+// ---------------------------------------------------------------------------
+
+/** "blend" mixes player-only and whole-line pair lifts after putting them on the same scale */
+export type ScopeChoice = ChemistryScope | "blend"
+
+export interface ScopedPairScore extends PairScore {
+  /** Player-only lift (raw, shrunk for sample size) */
+  self: number | null
+  /** Whole-line lift (raw, shrunk for sample size; larger scale than self) */
+  line: number | null
+}
+
+export type ScopeAgreement = "both-pos" | "both-neg" | "self-only" | "line-only" | "mixed"
+
+export const SCOPE_AGREEMENT: Record<ScopeAgreement, { label: string; title: string }> = {
+  "both-pos": { label: "Agree +", title: "Both scopes say the pair is better together: the most trustworthy kind of chemistry" },
+  "both-neg": { label: "Agree −", title: "Both scopes say the pair is worse together" },
+  "self-only": {
+    label: "Player only +",
+    title: "Each player's own numbers improve together, but the line as a whole does not",
+  },
+  "line-only": {
+    label: "Line only +",
+    title: "The line does better together, but not the players' own numbers: usually one of them is simply a strong producer",
+  },
+  mixed: { label: "Mixed", title: "One scope is slightly negative and the other flat" },
+}
+
+/** How the player-only and whole-line lifts for a pair relate; null when either is missing */
+export function scopeAgreement(self: number | null, line: number | null): ScopeAgreement | null {
+  if (self == null || line == null) return null
+  if (self > 0 && line > 0) return "both-pos"
+  if (self < 0 && line < 0) return "both-neg"
+  if (self > 0 && line <= 0) return "self-only"
+  if (line > 0 && self <= 0) return "line-only"
+  return "mixed"
+}
+
+/**
+ * Pair scores for every pair among playerIds under the chosen scope.
+ * "blend" = (1 - lineWeight) * playerOnly + lineWeight * wholeLine * s, where s rescales whole-line
+ * lifts into player-only units (ratio of mean absolute lifts), so the two are comparable and the
+ * result stays on the same scale as the individual term. Both raw lifts are always returned.
+ */
+export function computeScopedPairScores(
+  sheets: GameSheetRow[],
+  playerIds: string[],
+  scope: ScopeChoice,
+  metric: ChemistryMetric,
+  smoothingMultiplier: number,
+  lineWeight = 0.5
+): Map<string, Map<string, ScopedPairScore>> {
+  const selfScores = computePairScores(sheets, playerIds, "self", metric, smoothingMultiplier)
+  const lineScores = computePairScores(sheets, playerIds, "line", metric, smoothingMultiplier)
+
+  let sumSelf = 0
+  let sumLine = 0
+  playerIds.forEach((a, i) =>
+    playerIds.slice(i + 1).forEach((b) => {
+      const s = selfScores.get(a)?.get(b)?.lift
+      const l = lineScores.get(a)?.get(b)?.lift
+      if (s != null && l != null) {
+        sumSelf += Math.abs(s)
+        sumLine += Math.abs(l)
+      }
+    })
+  )
+  const scale = sumLine > 0 && sumSelf > 0 ? sumSelf / sumLine : 1
+  const w = Math.min(1, Math.max(0, lineWeight))
+
+  const out = new Map<string, Map<string, ScopedPairScore>>()
+  playerIds.forEach((a) => {
+    const row = new Map<string, ScopedPairScore>()
+    playerIds.forEach((b) => {
+      if (a === b) return
+      const s = selfScores.get(a)?.get(b)
+      const l = lineScores.get(a)?.get(b)
+      const self = s?.lift ?? null
+      const line = l?.lift ?? null
+      let lift: number | null
+      if (scope === "self") lift = self
+      else if (scope === "line") lift = line
+      else if (self != null && line != null) lift = (1 - w) * self + w * line * scale
+      else if (self != null) lift = self
+      else lift = line != null ? line * scale : null
+      row.set(b, { lift, self, line, together: Math.max(s?.together ?? 0, l?.together ?? 0) })
+    })
+    out.set(a, row)
+  })
+  return out
+}

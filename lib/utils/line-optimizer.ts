@@ -58,7 +58,7 @@ export interface Weights {
   balance: number
 }
 
-export const DEFAULT_WEIGHTS: Weights = { individual: 1, pair: 1, balance: 0.5 }
+export const DEFAULT_WEIGHTS: Weights = { individual: 1, pair: 1, balance: 1 }
 
 export interface LineConstraints {
   /** Capacity of each line, e.g. [4, 4, 4] (4v4) or [8, 8, 8] (7v7 pools) */
@@ -72,6 +72,8 @@ export interface LineConstraints {
   pins?: Record<string, number>
   /** Groups of player ids that must share a line (line not fixed) */
   together?: string[][]
+  /** Groups of player ids that must be on different lines (e.g. spread the strongest players) */
+  apart?: string[][]
 }
 
 export interface SolveOptions {
@@ -294,6 +296,9 @@ interface Problem {
   /** Lines with the same class are interchangeable (same capacity, nothing pinned) */
   classOf: number[]
   anyPins: boolean
+  /** Keep-apart group ids each player belongs to */
+  apartOf: number[][]
+  apartGroups: number
 }
 
 function buildProblem(
@@ -373,6 +378,24 @@ function buildProblem(
     }
   }
 
+  // Keep-apart groups
+  const apartOf: number[][] = elig.map(() => [])
+  let apartGroups = 0
+  for (const g of c.apart ?? []) {
+    const idx = Array.from(new Set(g.map((id) => index.get(id)).filter((v): v is number => v != null)))
+    if (idx.length < 2) continue
+    for (const i of idx) apartOf[i].push(apartGroups)
+    const sharedUnit = idx.find((i, k) => idx.some((j, m) => m !== k && unit[j] === unit[i]))
+    if (sharedUnit !== undefined) {
+      return { error: `${elig[sharedUnit].name} is locked together with a player who must be kept apart from them.` }
+    }
+    const pinLines = idx.map((i) => unitPin[unit[i]]).filter((l) => l >= 0)
+    if (new Set(pinLines).size < pinLines.length) {
+      return { error: "Two players who must be kept apart are pinned to the same line." }
+    }
+    apartGroups++
+  }
+
   // Scores
   const ind = new Float64Array(n)
   const pm = new Float64Array(n * n)
@@ -420,6 +443,8 @@ function buildProblem(
       unitM,
       classOf,
       anyPins: pinnedLine.some(Boolean),
+      apartOf,
+      apartGroups,
     },
     warnings,
   }
@@ -564,6 +589,7 @@ function solveExact(p: Problem, T: number, store: Store, maxNodes: number): bool
         continue
       }
       if (p.ratio === "max2" && (g === 1 ? fc[j] >= 2 : mc[j] >= 2)) continue
+      if (p.apartGroups > 0 && p.apartOf[i].some((a) => lines[j].some((k) => p.apartOf[k].includes(a)))) continue
       // Interchangeable empty lines: only fill the first one
       if (len === 0 && assigned < 0) {
         let blocked = false
@@ -653,16 +679,21 @@ function solveSearch(
     return lines
   }
 
+  const G = p.apartGroups
   const feasible = (assign: Int16Array): boolean => {
     const cnt = caps.map(() => 0)
     const f = caps.map(() => 0)
     const m = caps.map(() => 0)
+    const gc = new Int16Array(L * Math.max(G, 1))
     for (let u = 0; u < U; u++) {
       const j = assign[u]
       if (j < 0) continue
       cnt[j] += size[u]
       f[j] += unitF[u]
       m[j] += unitM[u]
+      if (G > 0) {
+        for (const i of units[u]) for (const a of p.apartOf[i]) if (++gc[j * G + a] > 1) return false
+      }
     }
     for (let j = 0; j < L; j++) {
       if (cnt[j] > caps[j]) return false
@@ -678,15 +709,18 @@ function solveSearch(
       const f = caps.map(() => 0)
       const m = caps.map(() => 0)
       let placed = 0
+      const gcnt = new Int16Array(L * Math.max(G, 1))
       const put = (u: number, j: number) => {
         assign[u] = j
         cnt[j] += size[u]
         f[j] += unitF[u]
         m[j] += unitM[u]
         placed += size[u]
+        if (G > 0) for (const i of units[u]) for (const a of p.apartOf[i]) gcnt[j * G + a]++
       }
       const fits = (u: number, j: number) => {
         if (cnt[j] + size[u] > caps[j] || placed + size[u] > T) return false
+        if (G > 0 && units[u].some((i) => p.apartOf[i].some((a) => gcnt[j * G + a] > 0))) return false
         if (p.ratio === "max2" && (f[j] + unitF[u] > 2 || m[j] + unitM[u] > 2)) return false
         return true
       }
@@ -722,8 +756,103 @@ function solveSearch(
     return null
   }
 
+  // Per-line aggregates so a move only re-scores the (at most two) lines it touches
+  interface Agg {
+    k: number
+    si: number
+    sp: number
+  }
+  const aggOf = (mem: number[]): Agg => {
+    let si = 0
+    let sp = 0
+    for (let a = 0; a < mem.length; a++) {
+      si += p.ind[mem[a]]
+      for (let b = a + 1; b < mem.length; b++) sp += p.pm[mem[a] * p.n + mem[b]]
+    }
+    return { k: mem.length, si, sp }
+  }
+  const scoreAggs = (aggs: Agg[]): number => {
+    const { w } = p
+    let total = 0
+    let sInd = 0
+    let sPair = 0
+    let lo = Infinity
+    let hi = -Infinity
+    let nonEmpty = 0
+    for (const g of aggs) {
+      if (g.k === 0) continue
+      const pairMean = g.k > 1 ? g.sp / ((g.k * (g.k - 1)) / 2) : 0
+      total += g.k
+      sInd += g.si
+      sPair += g.k * pairMean
+      const s = w.individual * (g.si / g.k) + w.pair * pairMean
+      if (s < lo) lo = s
+      if (s > hi) hi = s
+      nonEmpty++
+    }
+    if (total === 0) return -Infinity
+    let v = (w.individual * sInd + w.pair * sPair) / total
+    if (nonEmpty > 1) v -= w.balance * (hi - lo)
+    return v
+  }
+  /** Capacity, gender and keep-apart rules for one line */
+  const lineOk = (j: number, mem: number[]): boolean => {
+    if (mem.length > caps[j]) return false
+    let f = 0
+    let m = 0
+    for (const i of mem) {
+      if (p.gender[i] === 1) f++
+      else if (p.gender[i] === 2) m++
+    }
+    if (!lineGenderOk(p, mem.length, f, m)) return false
+    if (G > 0) {
+      for (let a = 0; a < mem.length; a++)
+        for (let b = a + 1; b < mem.length; b++)
+          if (p.apartOf[mem[a]].some((g) => p.apartOf[mem[b]].includes(g))) return false
+    }
+    return true
+  }
+
   const climb = (assign: Int16Array): number => {
-    let cur = scoreLines(p, buildLines(assign))
+    const lines = buildLines(assign)
+    const aggs = lines.map(aggOf)
+    let cur = scoreAggs(aggs)
+    const without = (mem: number[], u: number) => mem.filter((i) => p.unit[i] !== u)
+
+    /** Rotate three equal-size units across three different lines; escapes optima that no single swap can leave */
+    const tryCycles = (): boolean => {
+      const placed = movable.filter((u) => assign[u] >= 0)
+      for (let x = 0; x < placed.length; x++) {
+        for (let y = x + 1; y < placed.length; y++) {
+          for (let z = y + 1; z < placed.length; z++) {
+            const trio = [placed[x], placed[y], placed[z]]
+            const ls = trio.map((u) => assign[u])
+            if (ls[0] === ls[1] || ls[1] === ls[2] || ls[0] === ls[2]) continue
+            if (size[trio[0]] !== size[trio[1]] || size[trio[1]] !== size[trio[2]]) continue
+            for (const shift of [1, 2]) {
+              // unit t moves to the line of unit (t + shift) % 3
+              const newLines = trio.map((u, t) => without(lines[ls[t]], u).concat(units[trio[(t + 3 - shift) % 3]]))
+              if (!newLines.every((mem, t) => lineOk(ls[t], mem))) continue
+              const trial = aggs.slice()
+              newLines.forEach((mem, t) => (trial[ls[t]] = aggOf(mem)))
+              const s = scoreAggs(trial)
+              if (s > cur + 1e-12) {
+                trio.forEach((u, t) => (assign[u] = ls[(t + shift) % 3]))
+                newLines.forEach((mem, t) => {
+                  lines[ls[t]] = mem
+                  aggs[ls[t]] = trial[ls[t]]
+                })
+                cur = s
+                return true
+              }
+            }
+          }
+        }
+      }
+      return false
+    }
+
+
     let improved = true
     while (improved) {
       improved = false
@@ -732,49 +861,99 @@ function solveSearch(
         const a = order[x]
         // Relocate to another line with room
         for (let j = 0; j < L; j++) {
-          if (assign[a] === j || assign[a] < 0) continue
-          const old = assign[a]
-          assign[a] = j
-          if (feasible(assign)) {
-            const s = scoreLines(p, buildLines(assign))
-            if (s > cur + 1e-12) {
-              cur = s
-              improved = true
-              continue
-            }
+          const la = assign[a]
+          if (la < 0 || la === j) continue
+          const newLa = without(lines[la], a)
+          const newLj = lines[j].concat(units[a])
+          if (!lineOk(la, newLa) || !lineOk(j, newLj)) continue
+          const trial = aggs.slice()
+          trial[la] = aggOf(newLa)
+          trial[j] = aggOf(newLj)
+          const s = scoreAggs(trial)
+          if (s > cur + 1e-12) {
+            assign[a] = j
+            lines[la] = newLa
+            lines[j] = newLj
+            aggs[la] = trial[la]
+            aggs[j] = trial[j]
+            cur = s
+            improved = true
           }
-          assign[a] = old
         }
         // Swap with another unit of the same size (including benched ones)
         for (let y = x + 1; y < order.length; y++) {
           const b = order[y]
-          if (size[a] !== size[b] || assign[a] === assign[b]) continue
-          const ta = assign[a]
-          assign[a] = assign[b]
-          assign[b] = ta
-          if (feasible(assign)) {
-            const s = scoreLines(p, buildLines(assign))
-            if (s > cur + 1e-12) {
-              cur = s
-              improved = true
-              continue
+          const la = assign[a]
+          const lb = assign[b]
+          if (size[a] !== size[b] || la === lb) continue
+          const newLa = la >= 0 ? without(lines[la], a).concat(units[b]) : null
+          const newLb = lb >= 0 ? without(lines[lb], b).concat(units[a]) : null
+          if ((newLa && !lineOk(la, newLa)) || (newLb && !lineOk(lb, newLb))) continue
+          const trial = aggs.slice()
+          if (newLa) trial[la] = aggOf(newLa)
+          if (newLb) trial[lb] = aggOf(newLb)
+          const s = scoreAggs(trial)
+          if (s > cur + 1e-12) {
+            assign[a] = lb
+            assign[b] = la
+            if (newLa) {
+              lines[la] = newLa
+              aggs[la] = trial[la]
             }
+            if (newLb) {
+              lines[lb] = newLb
+              aggs[lb] = trial[lb]
+            }
+            cur = s
+            improved = true
           }
-          assign[b] = assign[a]
-          assign[a] = ta
         }
       }
+      if (!improved && tryCycles()) improved = true
     }
     return cur
   }
 
+
+  /** Random feasible swaps of equal-size units, to escape a local optimum */
+  const kick = (assign: Int16Array, swaps: number) => {
+    let done = 0
+    for (let attempt = 0; attempt < 30 && done < swaps && movable.length > 1; attempt++) {
+      const a = movable[Math.floor(rng() * movable.length)]
+      const b = movable[Math.floor(rng() * movable.length)]
+      if (a === b || size[a] !== size[b] || assign[a] === assign[b]) continue
+      const ta = assign[a]
+      assign[a] = assign[b]
+      assign[b] = ta
+      if (feasible(assign)) {
+        done++
+      } else {
+        assign[b] = assign[a]
+        assign[a] = ta
+      }
+    }
+  }
+
+  // Iterated local search: each restart climbs, then repeatedly kicks and re-climbs
+  const KICKS_PER_RESTART = 25
   let found = false
   for (let r = 0; r < maxRestarts && (r === 0 || Date.now() < deadline); r++) {
     const start = randomStart()
     if (!start) break
-    const score = climb(start)
-    store.offer(score, buildLines(start))
+    let best = start
+    let bestScore = climb(best)
+    store.offer(bestScore, buildLines(best))
     found = true
+    for (let k = 0; k < KICKS_PER_RESTART && Date.now() < deadline; k++) {
+      const cand = best.slice()
+      kick(cand, 2)
+      const s = climb(cand)
+      store.offer(s, buildLines(cand))
+      if (s >= bestScore - 1e-12) {
+        best = cand
+        bestScore = s
+      }
+    }
   }
   return found
 }

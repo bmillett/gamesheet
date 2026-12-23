@@ -284,3 +284,42 @@ describe("7v7 pools", () => {
     expect(res.suggestions[0].lines.flatMap((l) => l.playerIds)).toHaveLength(20)
   })
 })
+
+describe("keep apart", () => {
+  const model = buildModel(groupedPairs(ROSTER12, [G1, G2, G3], 5))
+
+  it("never puts kept-apart players on the same line (exact)", () => {
+    // f1 and f2 are the strongest pair in G1; forbidding them together must change the answer
+    const res = suggestLines(players12, model, { ...c4v4, apart: [["f1", "f2"]] })
+    expect(res.suggestions.length).toBeGreaterThan(0)
+    res.suggestions.forEach((s) => {
+      expect(s.lines.some((l) => l.playerIds.includes("f1") && l.playerIds.includes("f2"))).toBe(false)
+    })
+  })
+
+  it("spreads three stars across three pools (search)", () => {
+    const P = (prefix: string) => Array.from({ length: 8 }, (_, i) => `${prefix}${i + 1}`)
+    const all = [...P("a"), ...P("b"), ...P("c")]
+    const players = all.map((id) => player(id, id.startsWith("a") ? "FMP" : id.startsWith("b") ? "MMP" : id < "c5" ? "FMP" : "MMP"))
+    // a1, a2, a3 form the strongest trio, but must be kept apart
+    const pairs: [string, string, number][] = []
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) pairs.push([all[i], all[j], 0])
+    const stars = ["a1", "a2", "a3"]
+    stars.forEach((x, i) => stars.slice(i + 1).forEach((y) => pairs.push([x, y, 8])))
+    const res = suggestLines(
+      players,
+      buildModel(pairs),
+      { lineSizes: [8, 8, 8], playersPerSide: 7, genderRatio: false, apart: [stars] }
+    )
+    expect(res.suggestions.length).toBeGreaterThan(0)
+    res.suggestions.forEach((s) => {
+      const lineOf = stars.map((id) => s.lines.findIndex((l) => l.playerIds.includes(id)))
+      expect(new Set(lineOf).size).toBe(3)
+    })
+  })
+
+  it("reports an error when players are both locked together and kept apart", () => {
+    const res = suggestLines(players12, model, { ...c4v4, together: [["f1", "f3"]], apart: [["f1", "f3"]] })
+    expect(res.error).toBeDefined()
+  })
+})
