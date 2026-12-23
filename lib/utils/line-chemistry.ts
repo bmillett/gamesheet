@@ -108,13 +108,13 @@ function playerActions(pt: GameSheetPoint, pid: string): { pos: number; neg: num
   return { pos, neg }
 }
 
-interface TeamRates {
+export interface TeamRates {
   hold: number
   break: number
 }
 
 /** Team-wide hold% (offense starts) and break% (defense starts) across the given sheets */
-function computeTeamRates(sheets: GameSheetRow[]): TeamRates {
+export function computeTeamRates(sheets: GameSheetRow[]): TeamRates {
   let off = 0, holds = 0, def = 0, breaks = 0
   sheets.forEach((s) =>
     s.sheet_data.points.forEach((_, idx) => {
@@ -324,6 +324,64 @@ export function computePairScores(
       })
     })
     out.set(a, row)
+  })
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Individual scores (used by the line suggestions)
+// ---------------------------------------------------------------------------
+
+export type IndividualMetric = "net" | "hold" | "break"
+
+export interface IndividualScore {
+  /** On-field metric minus the team baseline, shrunk toward 0 for small samples. 0 when there is no data. */
+  score: number
+  /** Points the player has been on the field */
+  points: number
+}
+
+/**
+ * A player's own quality on the same scale as the pair lifts (net per 10 points,
+ * or Hold%/Break% in percentage points). Uses the player's own actions only
+ * ("self" scope), compares to the baseline across playerIds (net) or the team
+ * rate (hold/break), and shrinks with the same K values and smoothing as the lifts.
+ */
+export function computeIndividualScores(
+  sheets: GameSheetRow[],
+  playerIds: string[],
+  metric: IndividualMetric,
+  smoothingMultiplier: number
+): Map<string, IndividualScore> {
+  const buckets = playerIds.map((id) => ({ id, b: computeLineChemistry(sheets, id, "self").total }))
+
+  let baseline = 0
+  if (metric === "net") {
+    const pts = buckets.reduce((s, x) => s + x.b.points, 0)
+    const net = buckets.reduce((s, x) => s + x.b.pos - x.b.neg, 0)
+    baseline = pts > 0 ? (net / pts) * INDEX_POINTS : 0
+  } else {
+    const rates = computeTeamRates(sheets)
+    baseline = (metric === "hold" ? rates.hold : rates.break) * 100
+  }
+
+  const out = new Map<string, IndividualScore>()
+  buckets.forEach(({ id, b }) => {
+    let value: number | null
+    let m: number
+    if (metric === "net") {
+      value = netPer10(b)
+      m = b.points
+    } else if (metric === "hold") {
+      value = rate(b.holds, b.offPoints)
+      m = b.offPoints
+    } else {
+      value = rate(b.breaks, b.defPoints)
+      m = b.defPoints
+    }
+    const k = SHRINKAGE_K[metric] * smoothingMultiplier
+    const shrink = m + k > 0 ? m / (m + k) : 1
+    out.set(id, { score: value == null ? 0 : (value - baseline) * shrink, points: b.points })
   })
   return out
 }

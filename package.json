@@ -5,7 +5,8 @@
     "scripts":  {
                     "dev":  "next dev --webpack",
                     "build":  "next build --webpack",
-                    "start":  "next start"
+                    "start":  "next start",
+                    "test":  "vitest run"
                 },
     "dependencies":  {
                          "@ducanh2912/next-pwa":  "^10.2.9",
@@ -21,6 +22,7 @@
                             "@types/react":  "^19",
                             "@types/react-dom":  "^19",
                             "tailwindcss":  "^4",
-                            "typescript":  "^5"
+                            "typescript":  "^5",
+                            "vitest":  "^3.2.7"
                         }
 }

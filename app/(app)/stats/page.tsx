@@ -20,6 +20,7 @@ export default async function StatsPage() {
   return (
     <SeasonStatsPanel
       teamName={team.name}
+      playersPerSide={team.players_per_side}
       sheets={sheets}
       players={rosterPlayers}
     />

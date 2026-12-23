@@ -15,6 +15,7 @@
 import React, { useMemo, useState } from "react"
 import type { GameSheetRow, RosterPlayer } from "@/types/types"
 import { PairMatrix, ProximityMap, type ProximityMate } from "@/components/ChemistryMaps"
+import { LineSuggestions } from "@/components/LineSuggestions"
 import {
   CHEMISTRY_METRICS,
   computeLineChemistry,
@@ -35,6 +36,8 @@ import {
 interface LineChemistryPanelProps {
   sheets: GameSheetRow[]
   players: RosterPlayer[]
+  /** 4 (4v4) or 7 (7v7); used by the line suggestions */
+  playersPerSide: number
   /** Player ids ordered by points played; first is the default selection */
   playerIdsByPlayingTime: string[]
 }
@@ -89,13 +92,13 @@ function LiftCell({
   )
 }
 
-export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: LineChemistryPanelProps) {
+export function LineChemistryPanel({ sheets, players, playersPerSide, playerIdsByPlayingTime }: LineChemistryPanelProps) {
   const [playerId, setPlayerId] = useState<string>(playerIdsByPlayingTime[0] ?? "")
   const [scope, setScope] = useState<ChemistryScope>("line")
   const [minPoints, setMinPoints] = useState<number>(5)
   const [sortField, setSortField] = useState<SortField>("netLift")
   const [smoothingChoice, setSmoothingChoice] = useState<SmoothingChoice>("auto")
-  const [view, setView] = useState<"table" | "map" | "matrix">("matrix")
+  const [view, setView] = useState<"table" | "map" | "matrix" | "suggest">("matrix")
   const [metric, setMetric] = useState<ChemistryMetric>("net")
 
   // Auto picks a level from the number of included games
@@ -212,6 +215,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
               ["matrix", "Pair matrix"],
               ["map", "Proximity map"],
               ["table", "Table"],
+              ["suggest", "Suggest lines"],
             ] as const).map(([v, label]) => (
               <button
                 key={v}
@@ -228,7 +232,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
             ))}
           </div>
 
-          {view !== "table" && (
+          {(view === "matrix" || view === "map") && (
             <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
               Measure
               <select
@@ -245,6 +249,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
             </label>
           )}
 
+          {view !== "suggest" && (
           <select
             value={selectedId}
             onChange={(e) => setPlayerId(e.target.value)}
@@ -257,7 +262,9 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
               </option>
             ))}
           </select>
+          )}
 
+          {view !== "suggest" && (
           <div className="flex items-center gap-1 bg-background/80 dark:bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
             {(["line", "self"] as const).map((s) => (
               <button
@@ -279,6 +286,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
               </button>
             ))}
           </div>
+          )}
 
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
             Min pts
@@ -309,7 +317,7 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
           </label>
         </div>
 
-        {baseline && baseline.points > 0 && (
+        {view !== "suggest" && baseline && baseline.points > 0 && (
           <p className="text-[11px] text-muted-foreground">
             {names.get(selectedId) ?? selectedId} played {baseline.points} pts · baseline net/{INDEX_POINTS}{" "}
             <span className={`font-semibold ${tone(netPer10(baseline))}`}>{fmtSigned(netPer10(baseline))}</span> · Hold%{" "}
@@ -328,7 +336,16 @@ export function LineChemistryPanel({ sheets, players, playerIdsByPlayingTime }: 
         )}
       </div>
 
-      {view === "map" ? (
+      {view === "suggest" ? (
+        <LineSuggestions
+          sheets={sheets}
+          players={players}
+          playersPerSide={playersPerSide}
+          minPoints={minPoints}
+          smoothingMultiplier={mult}
+          smoothingLabel={SMOOTHING_LABELS[smoothing]}
+        />
+      ) : view === "map" ? (
         <ProximityMap selectedName={names.get(selectedId) ?? selectedId} mates={mapMates} metric={metric} />
       ) : view === "matrix" ? (
         pairScores && (

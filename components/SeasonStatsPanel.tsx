@@ -56,6 +56,8 @@ interface PlayerSeasonStats {
 
 interface SeasonStatsPanelProps {
   teamName: string
+  /** 4 (4v4) or 7 (7v7) */
+  playersPerSide: number
   sheets: GameSheetRow[]
   players: RosterPlayer[]
 }
@@ -577,7 +579,7 @@ function PlayerTrendChart({
   )
 }
 
-export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanelProps) {
+export function SeasonStatsPanel({ teamName, playersPerSide, sheets, players }: SeasonStatsPanelProps) {
   // All finalized sheets (isArchived). Non-finalized are excluded entirely from stats.
   const finalizedSheets = useMemo(
     () => sheets.filter((s) => s.sheet_data.isArchived),
@@ -1347,6 +1349,7 @@ export function SeasonStatsPanel({ teamName, sheets, players }: SeasonStatsPanel
             <LineChemistryPanel
               sheets={includedSheets}
               players={players}
+              playersPerSide={playersPerSide}
               playerIdsByPlayingTime={visiblePlayerIds}
             />
           )}
